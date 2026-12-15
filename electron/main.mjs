@@ -241,6 +241,36 @@ function registerIpc() {
     });
     return res.json();
   });
+  ipcMain.handle("shell:reveal-in-folder", (_e, targetPath) => {
+    if (typeof targetPath === "string" && targetPath.trim()) {
+      shell.showItemInFolder(targetPath);
+      return true;
+    }
+    return false;
+  });
+  ipcMain.handle("terminal:open-install", async (_e, command) => {
+    if (typeof command !== "string" || !command.trim()) return { ok: false, error: "Empty command" };
+    try {
+      const { spawn } = await import("node:child_process");
+      if (process.platform === "win32") {
+        spawn("cmd.exe", ["/c", "start", "powershell", "-NoExit", "-Command", command], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: false,
+        }).unref();
+      } else {
+        clipboard.writeText(command);
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  ipcMain.handle("app:relaunch", () => {
+    app.relaunch();
+    quitting = true;
+    app.exit(0);
+  });
 }
 
 function installMenu() {

@@ -17,6 +17,9 @@ export interface LayerRow {
   status: LayerStatus;
   health: LayerHealth;
   enabled: boolean;
+  installed?: boolean;
+  installing?: boolean;
+  error?: string | null;
 }
 
 export interface LayerToggleResult {

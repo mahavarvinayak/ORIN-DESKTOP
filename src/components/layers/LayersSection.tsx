@@ -65,6 +65,30 @@ export function LayersSection() {
     return () => stop.abort();
   }, [reload]);
 
+  useEffect(() => {
+    const anyInstalling =
+      Object.values(provisioning).some(Boolean) ||
+      Boolean(layers?.some((l) => l.installing === true));
+    if (!anyInstalling) return;
+    const timer = window.setInterval(() => {
+      void fetchLayers()
+        .then((rows) => {
+          setLayers(rows);
+          setProvisioning((current) => {
+            const next = { ...current };
+            for (const r of rows) {
+              if (!r.installing && (r.installed || r.error)) {
+                delete next[r.id];
+              }
+            }
+            return next;
+          });
+        })
+        .catch(() => {});
+    }, 2200);
+    return () => window.clearInterval(timer);
+  }, [layers, provisioning]);
+
   const run = async (id: string, kind: Busy, action: () => Promise<void>): Promise<void> => {
     if (busy[id]) return;
     setBusy((current) => ({ ...current, [id]: kind }));
@@ -98,7 +122,9 @@ export function LayersSection() {
     void run(id, "uninstall", async () => {
       try {
         await uninstallLayer(id);
-        setLayers((rows) => rows?.filter((row) => row.id !== id) ?? rows);
+        setProvisioning((current) => without(current, id));
+        const refreshed = await fetchLayers().catch(() => null);
+        if (refreshed) setLayers(refreshed);
       } finally {
         setConfirming(null);
       }
@@ -110,9 +136,10 @@ export function LayersSection() {
 
   const row = (layer: LayerRow): ReactNode => {
     const state = busy[layer.id];
-    const error = errors[layer.id];
-    const installing = state === "provision";
+    const error = errors[layer.id] ?? layer.error ?? null;
+    const installing = state === "provision" || layer.installing === true;
     const provisioned = provisioning[layer.id] === true || installing;
+    const isInstalled = layer.installed === true || layer.health === "ready";
     return (
       <SettingRow
         key={layer.id}
@@ -123,7 +150,7 @@ export function LayersSection() {
           : provisioned
             ? <span role="status">{t("settings.layers.provisioning")}</span>
             : <span className="flex flex-wrap items-center gap-1.5">
-              <SettingsTag>{t(layer.enabled ? "settings.layers.status.enabled" : "settings.layers.status.disabled")}</SettingsTag>
+              <SettingsTag>{isInstalled ? "Installed" : t(layer.enabled ? "settings.layers.status.enabled" : "settings.layers.status.disabled")}</SettingsTag>
               <span className="inline-flex items-center"><StatusDot tone={healthTone(layer.health)} />{t(HEALTH_LABEL[layer.health])}</span>
             </span>}
       >
@@ -133,11 +160,11 @@ export function LayersSection() {
           aria-label={t(layer.enabled ? "settings.layers.disable" : "settings.layers.enable", { name: layer.name })}
           onClick={() => toggle(layer)}
         />
-        <button type="button" className="ui-button ui-button-sm" disabled={state !== undefined || provisioning[layer.id] === true} onClick={() => install(layer)}>
-          {installing && <Loader2 size={13} className="animate-spin" />}
-          {t(installing ? "settings.layers.installing" : "settings.layers.install")}
+        <button type="button" className="ui-button ui-button-sm" disabled={state !== undefined || provisioned} onClick={() => install(layer)}>
+          {provisioned && <Loader2 size={13} className="animate-spin" />}
+          {provisioned ? t("settings.layers.installing") : isInstalled ? "Reinstall" : t("settings.layers.install")}
         </button>
-        <button type="button" className="ui-button ui-button-sm ui-button-ghost text-danger" disabled={state !== undefined} onClick={() => setConfirming(layer.id)}>
+        <button type="button" className="ui-button ui-button-sm ui-button-ghost text-danger" disabled={state !== undefined || !isInstalled} onClick={() => setConfirming(layer.id)}>
           {state === "uninstall" && <Loader2 size={13} className="animate-spin" />}
           {t(state === "uninstall" ? "settings.layers.uninstalling" : "settings.layers.uninstall")}
         </button>

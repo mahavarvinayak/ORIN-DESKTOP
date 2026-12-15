@@ -120,6 +120,7 @@ export async function installUvLayer(options: UvInstallOptions): Promise<UvInsta
     options.store.update(LAYER_ID, {
       version: pin.version,
       enabled: true,
+      lastHealth: { status: "ready", checkedAt: at },
       installed: {
         ...previous,
         installedAt: at,

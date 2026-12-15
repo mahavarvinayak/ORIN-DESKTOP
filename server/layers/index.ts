@@ -4,8 +4,14 @@ import { join } from "node:path";
 
 import { DATA_DIR } from "../config.ts";
 import { createLayerHealthChecker, type HealthRunner } from "./health.ts";
-import { installBrowserLayers } from "./install-browser.ts";
+import { installBrowserEngine, installBrowserLayers } from "./install-browser.ts";
 import { installCoreLayer } from "./install-core.ts";
+import {
+  installGoLayer,
+  installHarvesterLayer,
+  installMapsScraperLayer,
+  installReacherLayer,
+} from "./install-extra.ts";
 import { installMcpLayer } from "./install-mcp.ts";
 import { createSkillPackStore, installedLayerSkills, installSkillPack } from "./install-skills.ts";
 import { installUvLayer } from "./install-uv.ts";
@@ -223,6 +229,8 @@ export function layerRoots(options: LayerRootsOptions = {}): LayerRoots {
 export interface LayerHostLifecycle extends LayerLifecycle {
   /** Starts provisioning and exposing every enabled layer; resolves when they settle. */
   start(): Promise<void>;
+  /** Provisions one specific layer using its pinned real installer. */
+  provisionOne(layer: LoadedLayer): Promise<void>;
   /** Stops scheduling layers and waits for any in-flight start. */
   stop(): Promise<void>;
   /** Persists the enabled switch and mirrors it into the registry. */
@@ -231,6 +239,10 @@ export interface LayerHostLifecycle extends LayerLifecycle {
   uninstallLayer(id: string): Promise<UninstallResult>;
   /** The persisted state for a layer, if it has been installed or toggled. */
   state(id: string): LayerState | undefined;
+  /** True while this layer is actively downloading or installing. */
+  isInstalling(id: string): boolean;
+  /** Last recorded provisioning error for this layer, if any. */
+  lastError(id: string): string | null;
 }
 
 export interface LayersHost {
@@ -275,34 +287,271 @@ function createHostLifecycle(
 ): LayerHostLifecycle {
   let running: Promise<void> | null = null;
   let stopped = false;
+  const installingIds = new Set<string>();
+  const layerErrors = new Map<string, string>();
+
+  const markStart = (ids: readonly string[]) => {
+    for (const id of ids) {
+      installingIds.add(id);
+      layerErrors.delete(id);
+    }
+  };
+  const markEnd = (ids: readonly string[], err?: string | null) => {
+    for (const id of ids) {
+      installingIds.delete(id);
+      if (err) layerErrors.set(id, err);
+      else layerErrors.delete(id);
+    }
+  };
+
+  const CORE_IDS = ["jobspy", "checkdmarc", "aiosmtplib", "imap-tools"] as const;
+
+  const runSkillPackInstall = async (layer: LoadedLayer): Promise<void> => {
+    const id = layer.manifest.id;
+    markStart([id]);
+    try {
+      const res = await installSkillPack(layer.directory, id, {
+        store: createSkillPackStore({ dataDir }),
+        dataDir,
+        now: () => new Date(),
+      });
+      const total = res.installed.length + res.skipped.length;
+      if (total === 0 && res.rejected.length > 0) {
+        markEnd([id], `All ${res.rejected.length} skills failed validation`);
+        return;
+      }
+      const at = new Date().toISOString();
+      store.updateWith(id, (state) => ({
+        ...state,
+        version: layer.manifest.version,
+        enabled: true,
+        lastHealth: { status: "ready", checkedAt: at },
+        installed: {
+          installedAt: at,
+          version: layer.manifest.version,
+          directory: join(dataDir, "skills", id),
+          engines: { ...(state.installed?.engines ?? {}), [id]: at },
+        },
+      }));
+      markEnd([id], null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`layers: skill-pack ${id} failed:`, msg);
+      markEnd([id], msg);
+    }
+  };
+
+  const provisionOne = async (layer: LoadedLayer): Promise<void> => {
+    if (stopped) return;
+    const id = layer.manifest.id;
+    const downloader = createFetchDownloader((url) => fetch(url));
+    const runner = spawnRunner();
+
+    if (layer.manifest.kind === "skill-pack") {
+      await runSkillPackInstall(layer);
+      return;
+    }
+    if (id === "uv") {
+      markStart(["uv"]);
+      try {
+        const res = await installUvLayer({ downloader, store, dataDir });
+        markEnd(["uv"], res.ok ? null : res.detail);
+      } catch (err) {
+        markEnd(["uv"], err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    if ((CORE_IDS as readonly string[]).includes(id)) {
+      markStart(CORE_IDS);
+      try {
+        const res = await installCoreLayer({ runner, store, dataDir });
+        markEnd(CORE_IDS, res.ok ? null : res.detail);
+      } catch (err) {
+        markEnd(CORE_IDS, err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    if (id === "linkedin-mcp-server" || id === "linkedin-mcp") {
+      markStart(["linkedin-mcp-server"]);
+      try {
+        const res = await installMcpLayer({ runner, store, dataDir });
+        markEnd(["linkedin-mcp-server"], res.ok ? null : res.detail);
+      } catch (err) {
+        markEnd(["linkedin-mcp-server"], err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    if (id === "obscura" || id === "agent-browser") {
+      markStart([id]);
+      try {
+        const res = await installBrowserEngine(id, { downloader, store, dataDir });
+        markEnd([id], res.ok ? null : res.detail);
+      } catch (err) {
+        markEnd([id], err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    if (id === "go") {
+      markStart(["go"]);
+      try {
+        const res = await installGoLayer({ downloader, store, dataDir });
+        markEnd(["go"], res.ok ? null : (res.detail ?? "Go install failed"));
+      } catch (err) {
+        markEnd(["go"], err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    if (id === "google-maps-scraper") {
+      markStart(["google-maps-scraper"]);
+      try {
+        const res = await installMapsScraperLayer({ downloader, runner, store, dataDir });
+        markEnd(["google-maps-scraper"], res.ok ? null : (res.detail ?? "Maps scraper install failed"));
+      } catch (err) {
+        markEnd(["google-maps-scraper"], err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    if (id === "check-if-email-exists") {
+      markStart(["check-if-email-exists"]);
+      try {
+        const res = await installReacherLayer({ downloader, store, dataDir });
+        markEnd(["check-if-email-exists"], res.ok ? null : (res.detail ?? "Email verification binary install failed"));
+      } catch (err) {
+        markEnd(["check-if-email-exists"], err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    if (id === "theharvester") {
+      markStart(["theharvester"]);
+      try {
+        const res = await installHarvesterLayer({ runner, store, dataDir });
+        markEnd(["theharvester"], res.ok ? null : (res.detail ?? "theHarvester install failed"));
+      } catch (err) {
+        markEnd(["theharvester"], err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    markStart([id]);
+    try {
+      await base.install([layer]);
+      markEnd([id], null);
+    } catch (err) {
+      markEnd([id], err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const provisionPinnedStack = async (enabledLayers: readonly LoadedLayer[]): Promise<void> => {
     const downloader = createFetchDownloader((url) => fetch(url));
     const runner = spawnRunner();
-    const safe = async (label: string, work: () => unknown | Promise<unknown>): Promise<void> => {
-      if (stopped) return;
-      try {
-        await work();
-      } catch (err) {
-        console.warn(`layers: auto-provision ${label} failed:`, err instanceof Error ? err.message : String(err));
-      }
-    };
-    await safe("uv", () => installUvLayer({ downloader, store, dataDir }));
-    await safe("core", () => installCoreLayer({ runner, store, dataDir }));
+    const enabledIds = new Set(enabledLayers.map((l) => l.manifest.id));
+
+    // 1. Base runtimes first (uv + skill packs in parallel)
     await Promise.all([
-      safe("linkedin-mcp", () => installMcpLayer({ runner, store, dataDir })),
-      safe("browser", () => installBrowserLayers({ downloader, store, dataDir })),
+      (async () => {
+        if (stopped) return;
+        markStart(["uv"]);
+        try {
+          const res = await installUvLayer({ downloader, store, dataDir });
+          if (!res.ok) console.warn("layers: uv install failed:", res.detail);
+          markEnd(["uv"], res.ok ? null : res.detail);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn("layers: uv install threw:", msg);
+          markEnd(["uv"], msg);
+        }
+      })(),
       ...enabledLayers
         .filter((layer) => layer.manifest.kind === "skill-pack")
-        .map((layer) =>
-          safe(`skills:${layer.manifest.id}`, () =>
-            installSkillPack(layer.directory, layer.manifest.id, {
-              store: createSkillPackStore({ dataDir }),
-              dataDir,
-              now: () => new Date(),
-            }),
-          ),
-        ),
+        .map((layer) => runSkillPackInstall(layer)),
+    ]);
+
+    // 2. Python core + Go runtime + Binary engines in parallel
+    await Promise.all([
+      (async () => {
+        if (stopped) return;
+        markStart(CORE_IDS);
+        try {
+          const res = await installCoreLayer({ runner, store, dataDir });
+          if (!res.ok) console.warn("layers: core python install failed:", res.detail);
+          markEnd(CORE_IDS, res.ok ? null : res.detail);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          markEnd(CORE_IDS, msg);
+        }
+      })(),
+      (async () => {
+        if (stopped) return;
+        markStart(["linkedin-mcp-server"]);
+        try {
+          const res = await installMcpLayer({ runner, store, dataDir });
+          if (!res.ok) console.warn("layers: linkedin-mcp install failed:", res.detail);
+          markEnd(["linkedin-mcp-server"], res.ok ? null : res.detail);
+        } catch (err) {
+          markEnd(["linkedin-mcp-server"], err instanceof Error ? err.message : String(err));
+        }
+      })(),
+      (async () => {
+        if (stopped) return;
+        markStart(["obscura", "agent-browser"]);
+        try {
+          const report = await installBrowserLayers({ downloader, store, dataDir });
+          for (const r of report.results) {
+            if (!r.ok) console.warn(`layers: browser ${r.engine} failed:`, r.detail);
+            markEnd([r.engine], r.ok ? null : r.detail);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          markEnd(["obscura", "agent-browser"], msg);
+        }
+      })(),
+      (async () => {
+        if (stopped || !enabledIds.has("check-if-email-exists")) return;
+        markStart(["check-if-email-exists"]);
+        try {
+          const res = await installReacherLayer({ downloader, store, dataDir });
+          if (!res.ok) console.warn("layers: check-if-email-exists failed:", res.detail);
+          markEnd(["check-if-email-exists"], res.ok ? null : (res.detail ?? "install failed"));
+        } catch (err) {
+          markEnd(["check-if-email-exists"], err instanceof Error ? err.message : String(err));
+        }
+      })(),
+      (async () => {
+        if (stopped || !enabledIds.has("theharvester")) return;
+        markStart(["theharvester"]);
+        try {
+          const res = await installHarvesterLayer({ runner, store, dataDir });
+          if (!res.ok) console.warn("layers: theharvester failed:", res.detail);
+          markEnd(["theharvester"], res.ok ? null : (res.detail ?? "install failed"));
+        } catch (err) {
+          markEnd(["theharvester"], err instanceof Error ? err.message : String(err));
+        }
+      })(),
+      (async () => {
+        if (stopped || (!enabledIds.has("go") && !enabledIds.has("google-maps-scraper"))) return;
+        markStart(["go"]);
+        let goOk = false;
+        try {
+          const goRes = await installGoLayer({ downloader, store, dataDir });
+          goOk = goRes.ok;
+          if (!goRes.ok) console.warn("layers: go install failed:", goRes.detail);
+          markEnd(["go"], goRes.ok ? null : (goRes.detail ?? "Go install failed"));
+        } catch (err) {
+          markEnd(["go"], err instanceof Error ? err.message : String(err));
+        }
+        if (stopped || !enabledIds.has("google-maps-scraper")) return;
+        if (!goOk) {
+          layerErrors.set("google-maps-scraper", "Requires Go runtime");
+          return;
+        }
+        markStart(["google-maps-scraper"]);
+        try {
+          const mapRes = await installMapsScraperLayer({ downloader, runner, store, dataDir });
+          if (!mapRes.ok) console.warn("layers: google-maps-scraper failed:", mapRes.detail);
+          markEnd(["google-maps-scraper"], mapRes.ok ? null : (mapRes.detail ?? "Maps scraper install failed"));
+        } catch (err) {
+          markEnd(["google-maps-scraper"], err instanceof Error ? err.message : String(err));
+        }
+      })(),
     ]);
   };
 
@@ -314,7 +563,6 @@ function createHostLifecycle(
       .filter((entry) => store.isEnabled(entry.layer.manifest.id))
       .map((entry): LoadedLayer => entry.layer);
     running = provisionPinnedStack(layers)
-      .then(() => base.install(layers))
       .then(() => undefined)
       .finally(() => {
         running = null;
@@ -345,11 +593,22 @@ function createHostLifecycle(
       // Fail-soft: the state below still records that this layer is no longer live.
     }
     store.update(id, { installed: undefined, lastHealth: undefined, enabled: false });
+    layerErrors.delete(id);
     registry.disable(id);
     return { id, uninstalled: wasInstalled, preserved: true };
   };
 
-  return { ...base, start, stop, setEnabled, uninstallLayer, state: (id) => store.read(id) };
+  return {
+    ...base,
+    start,
+    provisionOne,
+    stop,
+    setEnabled,
+    uninstallLayer,
+    state: (id) => store.read(id),
+    isInstalling: (id) => installingIds.has(id),
+    lastError: (id) => layerErrors.get(id) ?? null,
+  };
 }
 
 let layersHost: LayersHost | null = null;

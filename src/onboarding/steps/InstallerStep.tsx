@@ -30,6 +30,9 @@ interface LayerRow {
   status: "enabled" | "disabled";
   health: string;
   enabled: boolean;
+  installed?: boolean;
+  installing?: boolean;
+  error?: string | null;
 }
 
 interface ShowcaseSlide {
@@ -510,24 +513,42 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
   const displayLayers = layers.length > 0 ? layers : FALLBACK_LAYERS;
   const totalLayers = displayLayers.length;
 
+  const isLayerReady = (l: LayerRow) =>
+    l.installed === true || l.health === "ready" || l.health === "ok" || l.health === "healthy";
+
   const readyCount = useMemo(() => {
-    if (layers.length === 0) {
-      // Smooth staged simulation while initial /api/layers handshake warms up
-      return Math.min(totalLayers, Math.floor((elapsedMs / MIN_SHOWCASE_MS) * totalLayers));
+    if (layers.length === 0) return 0;
+    return layers.filter(isLayerReady).length;
+  }, [layers]);
+
+  const failedLayers = useMemo(
+    () => layers.filter((l) => Boolean(l.error) && !isLayerReady(l)),
+    [layers],
+  );
+  const installingLayers = useMemo(
+    () => layers.filter((l) => l.installing === true),
+    [layers],
+  );
+
+  const retryFailed = useCallback(async () => {
+    for (const layer of failedLayers) {
+      try {
+        await serverFetch(`/api/layers/${encodeURIComponent(layer.id)}/provision`, { method: "POST" });
+      } catch {
+        // Continue retrying remaining layers
+      }
     }
-    const healthyOrEnabled = layers.filter(
-      (l) => l.health === "ok" || l.health === "healthy" || (l.enabled && l.status === "enabled"),
-    ).length;
-    // Ramp smoothly during the first few seconds so the client sees real progress
-    const timeRamp = Math.min(healthyOrEnabled, Math.max(1, Math.ceil((elapsedMs / MIN_SHOWCASE_MS) * healthyOrEnabled)));
-    return elapsedMs >= MIN_SHOWCASE_MS ? healthyOrEnabled : timeRamp;
-  }, [layers, elapsedMs, totalLayers]);
+  }, [failedLayers]);
 
   const progressPct = totalLayers > 0 ? Math.round((readyCount / totalLayers) * 100) : 0;
-  const installComplete = totalLayers > 0 && readyCount >= totalLayers && elapsedMs >= MIN_SHOWCASE_MS;
+  const installComplete = layers.length > 0 && readyCount >= totalLayers && elapsedMs >= MIN_SHOWCASE_MS;
+  const settledWithErrors =
+    layers.length > 0 && installingLayers.length === 0 && failedLayers.length > 0 && readyCount + failedLayers.length >= totalLayers;
   const currentSlide = SHOWCASE_SLIDES[slideIndex];
   const activeLayerName =
-    displayLayers[Math.min(readyCount, Math.max(0, totalLayers - 1))]?.name ?? "ORIN Engine Layers";
+    installingLayers[0]?.name ??
+    displayLayers.find((l) => !isLayerReady(l))?.name ??
+    "ORIN Engine Layers";
 
   return (
     <section
@@ -637,8 +658,10 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
               )}
               <span className="font-medium text-white">
                 {installComplete
-                  ? `All ${totalLayers} ORIN engine layers installed`
-                  : `Installing ${activeLayerName}…`}
+                  ? `All ${totalLayers} ORIN engine layers verified & installed`
+                  : settledWithErrors
+                    ? `${readyCount}/${totalLayers} installed (${failedLayers.length} need retry)`
+                    : `Installing ${activeLayerName}…`}
               </span>
               <span className="font-mono text-[12px] text-slate-400">
                 ({readyCount}/{totalLayers} · {progressPct}%)
@@ -655,6 +678,16 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
                 {showLayerDetails ? "Hide layers" : "View layers"}
               </button>
 
+              {failedLayers.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => void retryFailed()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/35 bg-amber-300/10 px-3 py-1.5 text-[12px] font-medium text-amber-200 transition hover:bg-amber-300/20"
+                >
+                  Retry {failedLayers.length} failed
+                </button>
+              ) : null}
+
               {installComplete ? (
                 <button
                   type="button"
@@ -664,7 +697,7 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
                   Continue to Welcome
                   <ArrowRight className="size-4" />
                 </button>
-              ) : elapsedMs > 6000 && onContinueInBackground ? (
+              ) : (elapsedMs > 8000 || settledWithErrors) && onContinueInBackground ? (
                 <button
                   type="button"
                   onClick={onContinueInBackground}
@@ -684,26 +717,35 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
                 "h-full rounded-full transition-all duration-500 ease-out",
                 installComplete ? "bg-emerald-400" : "bg-gradient-to-r from-amber-400 via-amber-200 to-emerald-300",
               )}
-              style={{ width: `${Math.max(6, progressPct)}%` }}
+              style={{ width: `${Math.max(4, progressPct)}%` }}
             />
           </div>
 
           {/* Expandable live 16-layer checklist */}
           {showLayerDetails ? (
-            <div className="grid max-h-36 grid-cols-2 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-4">
-              {displayLayers.map((layer, idx) => {
-                const done = idx < readyCount;
+            <div className="grid max-h-40 grid-cols-2 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-4">
+              {displayLayers.map((layer) => {
+                const done = isLayerReady(layer);
+                const err = !done && layer.error;
                 return (
                   <div
                     key={layer.id}
-                    className="flex items-center gap-1.5 rounded-md border border-white/[0.06] bg-white/[0.02] px-2 py-1 font-mono text-[10.5px]"
+                    title={err ? `${layer.name}: ${layer.error}` : layer.name}
+                    className={cn(
+                      "flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[10.5px]",
+                      err
+                        ? "border-rose-400/30 bg-rose-500/10"
+                        : "border-white/[0.06] bg-white/[0.02]",
+                    )}
                   >
                     {done ? (
                       <Check className="size-3 shrink-0 text-emerald-400" />
+                    ) : err ? (
+                      <span className="size-2 shrink-0 rounded-full bg-rose-400" />
                     ) : (
                       <Loader2 className="size-3 shrink-0 animate-spin text-amber-300" />
                     )}
-                    <span className={cn("truncate", done ? "text-slate-200" : "text-slate-400")}>
+                    <span className={cn("truncate", done ? "text-slate-200" : err ? "text-rose-200" : "text-slate-400")}>
                       {layer.name}
                     </span>
                   </div>

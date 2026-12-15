@@ -171,20 +171,25 @@ export async function installMcpLayer(options: McpInstallOptions): Promise<McpIn
   }
 
   const at = now().toISOString();
-  store.updateWith(layerId, (state) => {
-    const previous = state.installed;
-    return {
+  const mcpRecord = {
+    installedAt: at,
+    version: pin.package.version ?? pin.pythonVersion,
+    directory: venvDir,
+    runtime: { uv: uvBin, python: pin.pythonVersion, venv: pin.venv },
+    engines: { [pin.package.engine]: at },
+  };
+  for (const targetId of [layerId, "linkedin-mcp-server"]) {
+    store.updateWith(targetId, (state) => ({
       ...state,
-      version: pin.pythonVersion,
+      version: pin.package.version ?? pin.pythonVersion,
+      enabled: true,
+      lastHealth: { status: "ready", checkedAt: at },
       installed: {
-        installedAt: at,
-        version: pin.pythonVersion,
-        directory: venvDir,
-        runtime: { uv: uvBin, python: pin.pythonVersion, venv: pin.venv },
-        engines: { ...previous?.engines, [pin.package.engine]: at },
+        ...mcpRecord,
+        engines: { ...state.installed?.engines, ...mcpRecord.engines },
       },
-    };
-  });
+    }));
+  }
 
   return {
     ok: true,

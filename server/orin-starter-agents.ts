@@ -198,6 +198,13 @@ export function ensureOrinStarterAgents(
   store: StarterAgentStore,
   options: StarterAgentSeedOptions = {},
 ): BotRecord[] {
+  // Always ensure Chief of Staff has shiny metallic silver (chrome + metallic) styling if still on default green
+  const existingChief = store.bots.find((bot) => bot.chiefOfStaff || bot.name.trim().toLowerCase() === "chief of staff");
+  if (existingChief && (!existingChief.color || existingChief.color === "green") && existingChief.mascotMaterial !== "metallic") {
+    existingChief.color = "chrome";
+    existingChief.mascotMaterial = "metallic";
+  }
+
   const marker = options.marker ?? configMarker();
   if (marker.read() || store.bots.length > 0) return [];
   const availableSkills = options.skills ?? starterLayerSkillNames();
@@ -211,15 +218,21 @@ export function ensureOrinStarterAgents(
     const soul = skills.length
       ? `${instructions}\n\nPreferred skills: ${skills.join(", ")}.`
       : instructions;
+    const isChief = preset.id === "chief-of-staff";
     const bot = store.createBot({
       name: preset.name,
       title: preset.role,
       description: preset.role,
       soul,
+      ...(isChief ? { color: "chrome", mascotMaterial: "metallic" as const } : {}),
     }, {
       seedMessages: false,
       settle: (made) => {
         if (skills.length) made.assignedSkills = skills;
+        if (isChief) {
+          made.color = "chrome";
+          made.mascotMaterial = "metallic";
+        }
       },
     });
     takenNames.add(bot.name.toLowerCase());

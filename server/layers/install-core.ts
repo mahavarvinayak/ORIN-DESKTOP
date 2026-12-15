@@ -155,16 +155,19 @@ export async function installCoreLayer(options: CoreInstallOptions): Promise<Cor
   }
 
   const at = now().toISOString();
+  const runtimeRecord = { uv: uvBin, python: pin.pythonVersion, venv: pin.venv };
   store.updateWith(CORE_LAYER_ID, (state) => {
     const previous = state.installed;
     return {
       ...state,
       version: pin.pythonVersion,
+      enabled: true,
+      lastHealth: { status: "ready", checkedAt: at },
       installed: {
         installedAt: at,
         version: pin.pythonVersion,
         directory: venvDir,
-        runtime: { uv: uvBin, python: pin.pythonVersion, venv: pin.venv },
+        runtime: runtimeRecord,
         engines: {
           ...(previous?.engines ?? {}),
           ...Object.fromEntries(pin.packages.map((pkg) => [pkg.engine, at])),
@@ -172,6 +175,22 @@ export async function installCoreLayer(options: CoreInstallOptions): Promise<Cor
       },
     };
   });
+  // Mirror installed + ready state onto each individual Python layer card (jobspy, checkdmarc, aiosmtplib, imap-tools)
+  for (const pkg of pin.packages) {
+    store.updateWith(pkg.engine, (state) => ({
+      ...state,
+      version: pkg.version ?? pin.pythonVersion,
+      enabled: true,
+      lastHealth: { status: "ready", checkedAt: at },
+      installed: {
+        installedAt: at,
+        version: pkg.version ?? pin.pythonVersion,
+        directory: venvDir,
+        runtime: runtimeRecord,
+        engines: { ...(state.installed?.engines ?? {}), [pkg.engine]: at },
+      },
+    }));
+  }
 
   return {
     ok: true,

@@ -5,6 +5,7 @@ import { EngineGroupLabel } from "@/components/EngineGroupLabel";
 import { EngineSetup, installCommandFor } from "@/components/EngineSetup";
 import { InstanceProviderMark } from "@/components/ProviderIcons";
 import { WindowDragStrip } from "@/components/DesktopCapabilities";
+import { UniversalApiConnectCard } from "@/components/UniversalApiConnectCard";
 import { splitEngineRail } from "@/lib/engine-rail";
 import { t } from "@/lib/i18n";
 import { productName } from "../lib/brand";
@@ -53,26 +54,32 @@ export function NoEngines() {
   return (
     <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-y-auto bg-app">
       <WindowDragStrip />
-      <div className="mx-auto w-full max-w-[560px] px-6 py-12">
+      <div className="mx-auto w-full max-w-[620px] px-6 py-10">
         <h1 className="text-[20px] font-semibold text-ink">{t("noEngines.title")}</h1>
         <p className="mt-1.5 text-[14px] leading-relaxed text-ink-secondary">
           {t("noEngines.intro", { app: productName() })}
         </p>
 
+        {/* Universal Any-API Connector right on the Agent Roster */}
+        <div className="mt-6">
+          <UniversalApiConnectCard compact />
+        </div>
+
         <div className="mt-6 flex flex-col gap-2.5">
           {(() => {
             const { subscription, api, custom } = splitEngineRail(engines);
             const card = (instance: (typeof engines)[number]) => (
-              <div key={instance.instanceId} className="rounded-xl border border-hairline/40 bg-card p-3.5">
-                <div className="flex items-center gap-2 text-[14px] font-medium text-ink">
-                  <InstanceProviderMark instance={instance} size={16} />
-                  {instance.displayName}
+              <div key={instance.instanceId} className="min-w-0 overflow-hidden rounded-xl border border-hairline/40 bg-card p-3.5">
+                <div className="flex min-w-0 items-center gap-2 text-[14px] font-medium text-ink">
+                  <span className="shrink-0"><InstanceProviderMark instance={instance} size={16} /></span>
+                  <span className="min-w-0 flex-1 truncate" title={instance.displayName}>{instance.displayName}</span>
                 </div>
-                <EngineSetup
-                  instance={instance}
-                  intent={instance.access === "custom" ? "inject" : "cloud"}
-                  className="mt-0.5"
-                />
+                <div className="mt-0.5 min-w-0 overflow-hidden break-words">
+                  <EngineSetup
+                    instance={instance}
+                    intent={instance.access === "custom" ? "inject" : "cloud"}
+                  />
+                </div>
               </div>
             );
             return (
@@ -84,12 +91,12 @@ export function NoEngines() {
                     type="button"
                     data-no-engines-api-keys
                     onClick={() => dispatch(openKeySettings())}
-                    className="flex items-center gap-3 rounded-xl border border-hairline/40 bg-card p-3.5 text-left hover:bg-control/40"
+                    className="flex min-w-0 items-center gap-3 overflow-hidden rounded-xl border border-hairline/40 bg-card p-3.5 text-left hover:bg-control/40"
                   >
                     <KeyRound size={16} className="shrink-0 text-ink-secondary" />
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[14px] font-medium text-ink">{t("cloudSignIn.apiKey")}</span>
-                      <span className="block text-[12px] text-ink-secondary">{t("cloudSignIn.apiKeyHint")}</span>
+                      <span className="block truncate text-[14px] font-medium text-ink">{t("cloudSignIn.apiKey")}</span>
+                      <span className="block truncate text-[12px] text-ink-secondary">{t("cloudSignIn.apiKeyHint")}</span>
                     </span>
                     <ArrowUpRight size={14} className="shrink-0 text-ink-secondary" />
                   </button>

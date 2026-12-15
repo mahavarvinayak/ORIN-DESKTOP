@@ -15,7 +15,7 @@ import { CONNECTOR_HEADER, LICENSE_PROOF_HEADER } from "../license-proof.ts";
 import { MAX_LICENSE_BYTES } from "../license-source.ts";
 import { seatDomains, seatsInUse } from "../license-seats.ts";
 import { verifyLicenseWithCloudBroker } from "../orin-cloud-broker.ts";
-import { ORIN_TOKEN_PREFIX, orinExpiresAt, orinPublicKey, readClockHighWaterMark, recordClockHighWaterMark, verifyOrinLicense, writeOrinLicense } from "../orin-license.ts";
+import { ORIN_TOKEN_PREFIX, orinExpiresAt, orinPublicKey, readClockHighWaterMark, readOrinLicenseState, recordClockHighWaterMark, verifyOrinLicense, writeOrinLicense } from "../orin-license.ts";
 import { ownerOrAdmin } from "../request-auth.ts";
 import { PASS, type RouteContext } from "./pass.ts";
 
@@ -150,7 +150,46 @@ export async function licenseRoutes({ req, res, path, method, auth, json, readBo
   const connector = req.headers[CONNECTOR_HEADER] === "customer-run";
   if (connector && (ownerOrAdmin(auth) || match)) connectorSeenAt = Date.now();
   res.setHeader("cache-control", "no-store");
-  if (ownerOrAdmin(auth)) return json(res, 200, licenseForSettings(licenseState()));
+  if (ownerOrAdmin(auth)) {
+    const base = licenseForSettings(licenseState());
+    const home = orinHome();
+    const hwId = await hardwareId(home).catch(() => null);
+    let orin: {
+      active: boolean;
+      status: string;
+      holder: string | null;
+      plan: string | null;
+      seats: number | null;
+      expiresAt: string | null;
+      lifetime: boolean;
+    } = {
+      active: editionStatus().edition === "enterprise",
+      status: editionStatus().edition === "enterprise" ? "active" : "unlicensed",
+      holder: base.customer ?? null,
+      plan: base.plan ?? null,
+      seats: base.seats ?? null,
+      expiresAt: base.expiresAt ?? null,
+      lifetime: editionStatus().edition === "enterprise" && base.expiresAt === null,
+    };
+    try {
+      const check = await readOrinLicenseState(home);
+      if (check.ok) {
+        const exp = orinExpiresAt(check.claims);
+        orin = {
+          active: true,
+          status: check.status,
+          holder: check.claims.holder,
+          plan: check.claims.plan,
+          seats: check.claims.seats,
+          expiresAt: exp,
+          lifetime: exp === null,
+        };
+      }
+    } catch {
+      // Keep fallback status above
+    }
+    return json(res, 200, { ...base, hardwareId: hwId, orin });
+  }
   if (match && auth.kind === "loopback" && licenseFilesUsed()) return json(res, 200, licenseForConnector(licenseState()));
   return json(res, 403, { error: "Only the owner or an admin sees this server's licence." });
 }

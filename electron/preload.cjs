@@ -25,13 +25,26 @@ ipcRenderer.on("app:open-settings", (_event, section) => {
 
 const bridge = {
   desktop: true,
+  platform: process.platform,
   appVersion: () => ipcRenderer.invoke("desktop:version"),
   confirm: (message) => ipcRenderer.invoke("dialog:confirm", message),
   chooseFolder: () => ipcRenderer.invoke("folder:pick"),
+  pickFolder: () => ipcRenderer.invoke("folder:pick"),
   openFolder: (p) => ipcRenderer.invoke("shell:open-folder", p),
+  revealInFolder: (p) => ipcRenderer.invoke("shell:reveal-in-folder", p),
   openExternal: (url) => ipcRenderer.invoke("shell:open-external", url),
+  openInstallTerminal: (command) => ipcRenderer.invoke("terminal:open-install", command),
+  relaunch: () => ipcRenderer.invoke("app:relaunch"),
   copyText: (text) => ipcRenderer.invoke("clipboard:write", text),
   getPathForFile: (file) => (webUtils?.getPathForFile ? webUtils.getPathForFile(file) : ""),
+  getCapabilities: async () => ({ desktop: true, platform: process.platform }),
+  onCapabilitiesChanged: () => () => {},
+  onChatLink: () => () => {},
+  applySkin: () => {},
+  desktopNotifications: {
+    show: () => {},
+    supported: false,
+  },
   desktopProfile: {
     systemName: () => ipcRenderer.invoke("desktop-profile:system-name"),
   },

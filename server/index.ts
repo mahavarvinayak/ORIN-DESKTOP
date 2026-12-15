@@ -121,10 +121,13 @@ function broadcast(payload: Record<string, unknown>, _options?: { adminOnly?: bo
 }
 
 const defaultSelection = (): ModelSelection => {
-  const first = registry.instances().find((i) => i.enabled !== false && i.models?.default) ?? registry.instances()[0];
-  return first
-    ? { instanceId: first.instanceId, model: first.models.default }
-    : { instanceId: "claude", model: "claude-sonnet-4-5" };
+  // Never pre-select unauthenticated Grok/xAI; only pick a user-configured custom/API instance if present
+  const ready = registry.instances().find(
+    (i) => i.enabled !== false && i.driverKind === "openaiCompat" && Boolean(i.models?.default),
+  );
+  return ready
+    ? { instanceId: ready.instanceId, model: ready.models.default }
+    : { instanceId: "", model: "" };
 };
 
 const store = new Store(

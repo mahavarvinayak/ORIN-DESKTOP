@@ -203,12 +203,14 @@ export default {
       const entityId = `orin_${check.fingerprint}`;
 
       if (request.method === "POST" && path === "/composio/authorize") {
-        const body = (await request.json().catch(() => null)) as { toolkit?: string; redirectUri?: string } | null;
+        const body = (await request.json().catch(() => null)) as { toolkit?: string; redirectUri?: string; alias?: string } | null;
         const toolkit = (body?.toolkit ?? "").trim().toLowerCase();
         if (!ALLOWED_EMAIL_TOOLKITS.has(toolkit)) {
           return jsonResponse({ ok: false, error: `Toolkit "${toolkit}" is not an allowed email provider.` }, 403);
         }
-        const upstream = await fetch(`${COMPOSIO_API_BASE}/connected_accounts/link`, {
+
+        // Composio v3 requires creating a tool_router session first, then calling /tool_router/session/{id}/link
+        const sessionRes = await fetch(`${COMPOSIO_API_BASE}/tool_router/session`, {
           method: "POST",
           headers: {
             "content-type": "application/json",
@@ -216,12 +218,53 @@ export default {
           },
           body: JSON.stringify({
             user_id: entityId,
-            toolkit_slug: toolkit,
-            ...(body?.redirectUri ? { callback_url: body.redirectUri } : {}),
+            toolkits: { enable: [toolkit] },
           }),
         });
-        const data = await upstream.json().catch(() => ({ error: "Invalid response from Composio" }));
-        return jsonResponse(data, upstream.status);
+        const sessionData = (await sessionRes.json().catch(() => null)) as { session_id?: string; error?: unknown; message?: string } | null;
+        if (!sessionRes.ok || !sessionData?.session_id) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: sessionData?.message ?? (typeof sessionData?.error === "string" ? sessionData.error : `Composio session failed (HTTP ${sessionRes.status})`),
+              detail: sessionData,
+            },
+            sessionRes.ok ? 502 : sessionRes.status,
+          );
+        }
+
+        const linkBody: Record<string, unknown> = {
+          toolkit,
+          ...(body?.alias ? { alias: body.alias } : {}),
+          ...(body?.redirectUri ? { callback_url: body.redirectUri } : {}),
+        };
+        const linkRes = await fetch(`${COMPOSIO_API_BASE}/tool_router/session/${encodeURIComponent(sessionData.session_id)}/link`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-api-key": env.COMPOSIO_API_KEY,
+          },
+          body: JSON.stringify(linkBody),
+        });
+        const linkData = (await linkRes.json().catch(() => ({ error: "Invalid response from Composio" }))) as {
+          redirect_url?: string;
+          redirectUrl?: string;
+          url?: string;
+          error?: unknown;
+          message?: string;
+        };
+        const redirectUrl = linkData.redirect_url ?? linkData.redirectUrl ?? linkData.url;
+        if (!linkRes.ok || !redirectUrl) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: linkData.message ?? (typeof linkData.error === "string" ? linkData.error : `Composio link failed (HTTP ${linkRes.status})`),
+              detail: linkData,
+            },
+            linkRes.ok ? 502 : linkRes.status,
+          );
+        }
+        return jsonResponse({ ok: true, url: redirectUrl, redirectUrl, redirect_url: redirectUrl }, 200);
       }
 
       if (request.method === "GET" && path === "/composio/connected") {

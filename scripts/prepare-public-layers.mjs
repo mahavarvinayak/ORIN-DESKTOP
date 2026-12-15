@@ -125,7 +125,7 @@ export function preparePublicLayers({
   const manifests = readLayerManifests(layersDir);
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
-  for (const { manifest } of manifests) {
+  for (const { directory: srcDirName, manifest } of manifests) {
     if (!/^[a-z0-9-]+$/.test(manifest.id)) throw new Error(`unsafe layer id "${manifest.id}"`);
     const directory = join(outDir, manifest.id);
     mkdirSync(directory, { recursive: true });
@@ -133,6 +133,16 @@ export function preparePublicLayers({
       join(directory, "layer.json"),
       `${JSON.stringify(publicLayerManifest(manifest), null, 2)}\n`,
     );
+    const srcSkillsDir = join(layersDir, srcDirName, "skills");
+    if (existsSync(srcSkillsDir)) {
+      const dstSkillsDir = join(directory, "skills");
+      mkdirSync(dstSkillsDir, { recursive: true });
+      for (const entry of readdirSync(srcSkillsDir, { withFileTypes: true })) {
+        if (entry.isFile() && entry.name.endsWith(".md")) {
+          writeFileSync(join(dstSkillsDir, entry.name), readFileSync(join(srcSkillsDir, entry.name)));
+        }
+      }
+    }
   }
   const noticePath = join(outDir, "NOTICE.md");
   writeFileSync(noticePath, layersNotice(manifests));

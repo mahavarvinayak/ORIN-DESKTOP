@@ -20,9 +20,12 @@ const BASE = "/api/layers";
 
 export interface LayerRouteLifecycle {
   install(layers: Iterable<LoadedLayer>): Promise<unknown>;
+  provisionOne?(layer: LoadedLayer): Promise<void>;
   uninstallLayer(id: string): Promise<UninstallResult>;
   setEnabled?(id: string, enabled: boolean): boolean;
   state?(id: string): LayerState | undefined;
+  isInstalling?(id: string): boolean;
+  lastError?(id: string): string | null;
 }
 
 export interface LayerRoutesDeps {
@@ -73,20 +76,27 @@ interface LayerRow {
   status: LayerStatus;
   health: string;
   enabled: boolean;
+  installed: boolean;
+  installing: boolean;
+  error: string | null;
 }
 
 function layerRow(entry: RegisteredLayer, deps: LayerRoutesDeps): LayerRow {
   const { layer, status } = entry;
   const id = layer.manifest.id;
   const state = deps.lifecycle?.state?.(id);
+  const installed = state?.installed !== undefined;
   return {
     id,
     name: layer.manifest.name,
     kind: layer.manifest.kind,
     version: layer.manifest.version,
     status,
-    health: state?.lastHealth?.status ?? "unknown",
+    health: state?.lastHealth?.status ?? (installed ? "ready" : "unknown"),
     enabled: state?.enabled ?? status === "enabled",
+    installed,
+    installing: deps.lifecycle?.isInstalling?.(id) ?? false,
+    error: deps.lifecycle?.lastError?.(id) ?? null,
   };
 }
 
@@ -120,7 +130,10 @@ export function createLayerRoutes(deps: LayerRoutesDeps): RouteHandler {
       json(res, 503, { error: "layer provisioning is unavailable" });
       return;
     }
-    void lifecycle.install([entry.layer]).catch((error: unknown) => {
+    const run = lifecycle.provisionOne
+      ? lifecycle.provisionOne(entry.layer)
+      : lifecycle.install([entry.layer]);
+    void run.catch((error: unknown) => {
       console.warn(`layers: provisioning ${id} failed`, error);
     });
     json(res, 202, { id, status: "provisioning" });
