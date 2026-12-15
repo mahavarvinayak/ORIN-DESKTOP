@@ -75,18 +75,23 @@ function ScreenUnavailable() {
   );
 }
 
+
+function noopScreen(): LazyScreen<any> {
+  return Object.assign(() => null, { preload: async () => {} }) as LazyScreen<any>;
+}
+
 export const ActivityPanel = lazyScreen("ActivityPanel", async () => (await import("./ActivityPanel")).ActivityPanel);
 export const BotSettingsDialog = pureScreen(lazyScreen("BotSettingsDialog", async () => (await import("./BotSettingsDialog")).BotSettingsDialog));
 export const InspectorPanel = lazyScreen("InspectorPanel", async () => (await import("./InspectorPanel")).InspectorPanel);
 export const KeyboardShortcutsModal = lazyScreen("KeyboardShortcutsModal", async () => (await import("./KeyboardShortcutsModal")).KeyboardShortcutsModal);
 export const NewBotDialog = lazyScreen("NewBotDialog", async () => (await import("./NewBotDialog")).NewBotDialog);
 export const PluginsPanel = lazyScreen("PluginsPanel", async () => (await import("./PluginsPanel")).PluginsPanel);
-export const TriggersPage = pureScreen(lazyScreen("TriggersPage", async () => (await import("./TriggersPage")).TriggersPage));
+export const TriggersPage = noopScreen();
 export const SettingsModal = pureScreen(lazyScreen("SettingsModal", async () => (await import("./SettingsModal")).SettingsModal));
-export const SkillsFinderPage = lazyScreen("SkillsFinderPage", async () => (await import("./skills-finder/SkillsFinderPage")).SkillsFinderPage);
-export const InboxPanel = lazyScreen("InboxPanel", async () => (await import("./inbox/InboxPanel")).InboxPanel);
+export const SkillsFinderPage = noopScreen();
+export const InboxPanel = noopScreen();
 export const CommandAllowlistDialog = lazyScreen("CommandAllowlistDialog", async () => (await import("./CommandAllowlistDialog")).CommandAllowlistDialog);
-export const TraceDialog = lazyScreen("TraceDialog", async () => (await import("./usage/TraceView")).TraceDialog);
+export const TraceDialog = noopScreen();
 
 export function preloadOverNetwork(screen: { preload: () => Promise<unknown> }, _hostname = location.hostname): void {
   const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;

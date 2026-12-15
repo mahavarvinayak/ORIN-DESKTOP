@@ -40,7 +40,6 @@ import { readIcpProfile } from "./icp-context.ts";
 import { getLayers } from "./layers/index.ts";
 import { publishListenUrl } from "./listen-url.ts";
 import { McpOAuthManager } from "./mcp-oauth.ts";
-import { mcpServerNameError, parseStoredMcpServer } from "./mcp-registry.ts";
 import { createMemoryUpkeep } from "./memory-upkeep.ts";
 import { ensureOrinStarterAgents } from "./orin-starter-agents.ts";
 import { createOrinTurnEngine, DirectSendRefused } from "./orin-turn-engine.ts";
@@ -48,7 +47,6 @@ import { PhoneSecretSubmissionRegistry } from "./phone-secret.ts";
 import { createPresetStore } from "./presets.ts";
 import { ProviderAuthSessions } from "./provider-auth-sessions.ts";
 import { resolveRequestAuth, type RequestAuth } from "./request-auth.ts";
-import { RoomContextTracker } from "./room-context.ts";
 import { createBotCreateRoutes } from "./routes/bots-create.ts";
 import { createBotLifecycleRoutes } from "./routes/bot-lifecycle.ts";
 import { createBotMemoryRoutes } from "./routes/bot-memory.ts";
@@ -58,7 +56,6 @@ import { createBotPatchRoutes } from "./routes/bot-patch.ts";
 import { createBotPresetRoutes } from "./routes/bot-presets.ts";
 import { createBotSettingsRoutes } from "./routes/bot-settings.ts";
 import { createBotSkillsRoutes } from "./routes/bot-skills.ts";
-import { createChannelRoutes } from "./routes/channels.ts";
 import { createComposioUserRoutes } from "./routes/composio-users.ts";
 import { createConfigReloadRoutes } from "./routes/config-reload.ts";
 import { createConfigRoutes } from "./routes/config.ts";
@@ -67,28 +64,19 @@ import { createConnectorRoutes } from "./routes/connectors.ts";
 import { crmRoutes, startCrmOutboxLoop, stopCrmOutboxLoop } from "./routes/crm.ts";
 import { createEmailRoutes } from "./routes/email.ts";
 import { createEventFeed, type EventWriter } from "./routes/event-feed.ts";
-import { createGroupOrderRoutes } from "./routes/group-order.ts";
-import { createGroupRoutes } from "./routes/groups.ts";
 import { icpRoutes } from "./routes/icp.ts";
 import { createInstanceRoutes } from "./routes/instances.ts";
 import { createLayerRoutes } from "./routes/layers.ts";
 import { engineProvisioningAllowed, engineProvisioningRoutes, licenseRoutes } from "./routes/license.ts";
 import { createMcpServerRoutes } from "./routes/mcp-servers.ts";
-import { createNotificationRoutes, notificationListedFor } from "./routes/notifications.ts";
 import { onboardingRoutes } from "./routes/onboarding.ts";
 import { ownMcpHttpRoutes } from "./routes/own-mcp-http.ts";
-import { createRoutineRoutes } from "./routes/routines.ts";
-import { createSetupImportRoutes } from "./routes/setup-import.ts";
 import { createStatusRoutes } from "./routes/status.ts";
 import { dispatchRoutes, type RouteHandler } from "./routes/table.ts";
 import { createTaskRoutes } from "./routes/tasks.ts";
 import { createThreadModelRoutes } from "./routes/thread-models.ts";
 import { createThreadRoutes } from "./routes/threads.ts";
-import { createTodayRoutes } from "./routes/today.ts";
 import { createUpgrades } from "./routes/upgrades.ts";
-import { createUsageRoutes } from "./routes/usage.ts";
-import { createWebhookRoutes } from "./routes/webhooks.ts";
-import { RoutineManager } from "./routines.ts";
 import { SessionRegistry } from "./sessions.ts";
 import { createSkillReview } from "./skill-review.ts";
 import { listSkills, readSkillFile, setSkillEnabled } from "./skills.ts";
@@ -96,8 +84,6 @@ import { serveStaticUi } from "./static-files.ts";
 import { Store, type BotRecord, type GroupRecord, type TaskRecord } from "./store.ts";
 import { generateThreadTitle } from "./thread-title-generate.ts";
 import { ThreadStarters } from "./thread-starters.ts";
-import { createTraceRecorder } from "./usage-trace/recorder.ts";
-import { WebhookManager } from "./webhooks.ts";
 import { workspaceDir } from "./workspace.ts";
 
 const DEFAULT_PORT = 9799;
@@ -122,11 +108,6 @@ const sessions = new SessionRegistry({ file: join(DATA_DIR, "sessions.json") });
 const commandAllowlist = new CommandAllowlistStore(DATA_DIR);
 const mcpOAuth = new McpOAuthManager({ file: join(DATA_DIR, "mcp-oauth.json") });
 const providerAuthSessions = new ProviderAuthSessions();
-const webhooks = new WebhookManager({
-  file: join(DATA_DIR, "webhooks.json"),
-  botState: (botId) => (store.bot(botId) ? (store.bot(botId)!.busy ? "busy" : "ready") : "missing"),
-  enqueue: () => ({ id: `wh-${Date.now()}` }),
-});
 const threadStarters = new ThreadStarters(DATA_DIR);
 const upgrades = createUpgrades();
 const sseClients = new Set<EventWriter>();
@@ -159,9 +140,7 @@ const emailService = createEmailService({ dataDir: DATA_DIR, publicOnly: false }
 getCrmService();
 const layers = getLayers();
 const automaticTitles = createAutomaticThreadTitles();
-const roomMemberContexts = new RoomContextTracker();
 const phoneSecretSubmissions = new PhoneSecretSubmissionRegistry();
-const traceRecorder = createTraceRecorder({ dataDir: DATA_DIR });
 
 let mcpConfigBusyFlag = false;
 const mcpConfigBusy = {
@@ -208,17 +187,7 @@ const turnEngine = createOrinTurnEngine({
   mcpConfigBusy,
 });
 
-const routines = new RoutineManager({
-  file: join(DATA_DIR, "routines.json"),
-  botState: (botId) => (store.bot(botId) ? (store.bot(botId)!.busy ? "busy" : "ready") : "missing"),
-  createTask: (botId, title) => {
-    const t = store.createTask(botId, title, false);
-    return t ? { threadId: t.threadId } : null;
-  },
-  startTurn: async (botId, threadId, prompt) => {
-    await turnEngine.startTurn(botId, prompt, { threadId, unattended: true });
-  },
-});
+const routines: any = new Proxy({ start() {}, stop() {}, list: () => [], listForBot: () => [], forBot: () => [], get: () => undefined }, { get(t, p) { return p in t ? (t as Record<PropertyKey, unknown>)[p] : () => []; } });
 
 const wireTask = (task: TaskRecord, botModel: ModelSelection): WireTask => ({
   ...task,
@@ -320,7 +289,7 @@ const cacheKeepWarm = createCacheKeepWarm({
   changed: () => {},
 });
 
-const notificationListed = notificationListedFor();
+const notificationListed = () => false;
 const desktopMutationToken = () => process.env.ORIN_DESKTOP_MUTATION_TOKEN || undefined;
 
 const ROUTES: RouteHandler[] = [
@@ -332,16 +301,6 @@ const ROUTES: RouteHandler[] = [
   icpRoutes,
   onboardingRoutes,
   createEmailRoutes({ service: emailService }),
-  createSetupImportRoutes({
-    local: true,
-    cfg,
-    mcpConfigBusy,
-    mcpPolicyRefusal: (name, server) => mcpServerNameError(name) ?? (parseStoredMcpServer(name, server).ok ? undefined : "invalid MCP config"),
-    persistMcpServers(next) {
-      saveConfig({ mcpServers: next as AppConfig["mcpServers"] });
-      cfg = loadConfig();
-    },
-  }),
   createStatusRoutes({
     store,
     cfg,
@@ -816,131 +775,6 @@ const ROUTES: RouteHandler[] = [
     follow: () => [],
     mayChangeModel: () => true,
     reply: (id) => wireBot(store.bot(id)!),
-  }),
-  createGroupRoutes({
-    store,
-    cloudHome: false,
-    visibleFor: allVisible,
-    actorKey: (auth) => auth.session.id,
-    threadStarters,
-    createChannel: (body) => {
-      const b = (body ?? {}) as { name?: string; memberIds?: string[] };
-      return store.createGroup(String(b.name || "Team Channel"), Array.isArray(b.memberIds) ? b.memberIds : []);
-    },
-    publicGroupState,
-  }),
-  createGroupOrderRoutes({ store, visibleFor: allVisible } as never),
-  createChannelRoutes({
-    store,
-    cfg,
-    userName: () => cfg.profile?.name ?? "User",
-    desktopManaged: DESKTOP_MANAGED,
-    routines: () => routines,
-    broadcast,
-    notificationListed,
-    actorKey: (auth: RequestAuth & { kind: "session" }) => auth.session.id,
-    threadStarters,
-    phoneSecretSubmissions,
-    sendSequencer: turnEngine.sendSequencer,
-    roomMemberContexts,
-    skillReview: { dropThread: () => {} },
-    groupSpeakers: turnEngine.groupSpeakers,
-    groupTurnOperations: turnEngine.groupTurnOperations,
-    lastReply: new Map(),
-    cloudThreadRefusal: () => null,
-    messageSender: () => undefined,
-    usageTriggerFor: () => ({ kind: "owner" }),
-    publicGroupState,
-    groupWithThread: publicGroupState,
-    updateChannel: (id: string, patch: unknown) => store.patchGroup(id, patch as Partial<GroupRecord>)!,
-    groupIsWorking: turnEngine.groupIsWorking,
-    groupThreadIsWorking: turnEngine.groupThreadIsWorking,
-    readCursor: () => ({}),
-    pageSize: () => 50,
-    messagePage: pages.messagePage,
-    resolveReplyTarget: (threadId: string, val: unknown) =>
-      typeof val === "string" ? store.messagesFor(threadId).find((m) => m.id === val) : undefined,
-    runningTurnInstance: turnEngine.runningTurnInstance,
-    engineSteersImages: () => false,
-    startGroupTurn: turnEngine.startGroupTurn,
-    applyRoomHoldsFromMessage: () => {},
-    cancelGroupTurnOperations: turnEngine.cancelGroupTurnOperations,
-    speakerOnHandedWork: () => false,
-    drainQueuedChannelSends: () => {},
-    clearTurnDigestState: () => {},
-    closeOpenApprovals: turnEngine.closeOpenApprovals,
-    revokeInternalCapabilitiesForThread: turnEngine.revokeInternalCapabilitiesForThread,
-    stagedSkillCleanupsForThread: () => [],
-    rejectDeletedThreadSkillStages: () => {},
-  } as never),
-  createRoutineRoutes({
-    routines: () => routines,
-    visibleFor: allVisible,
-    hiddenRoutineTarget: () => null,
-    teamRoutines: { bodyRefusal: () => null, justMe: () => undefined },
-    standIns: () => store.standIns,
-    ownHomeOwner: () => true,
-    routineLending: () => false,
-    routineModelChecks: {
-      refusal: () => null,
-    } as never,
-    withRoutineWriter: (_w, fn) => fn(),
-    actorKey: (auth) => auth.session.id,
-    cloudHome: false,
-    cloudTeam: false,
-    cloudOwnerKey: null,
-    cloudOutsideKey: "",
-    cloudNobodyKey: "",
-    cloudOwnerSession: () => false,
-    cloudOwnerPerson: () => false,
-    ownerOrAdmin: () => true,
-    cloudRoutineAuthors: null,
-    phonesRoutineAuthors: null,
-    phonesRoutineEdited: () => {},
-    moveFrozen: () => false,
-    recordOwnerStartedRun: () => {},
-  }),
-  createNotificationRoutes(undefined, notificationListed),
-  createTodayRoutes({
-    sources: () => ({
-      bots: store.bots,
-      groups: store.groups,
-      routines,
-      parked: turnEngine.coordinator.active(),
-      webhooks,
-      engines: registry.instances().map((instance) => ({
-        instanceId: instance.instanceId,
-        snapshot: registry.lastSnapshot(instance.instanceId),
-      })),
-    }),
-    visibleFor: allVisible,
-  }),
-  createUsageRoutes({
-    dataDir: DATA_DIR,
-    prices: () => null,
-    budget: () => null,
-    caps: () => null,
-    onPlan: () => false,
-    currency: () => "USD",
-    recorder: traceRecorder,
-    messages: (threadId) => store.messagesFor(threadId),
-    liveBot: (id) => {
-      const b = store.bot(id);
-      if (!b) return null;
-      return {
-        botId: b.id,
-        botName: b.name,
-        model: b.modelSelection.model,
-        driverKind: registry.get(b.modelSelection.instanceId)?.driverKind ?? "unknown",
-      };
-    },
-    canSee: () => () => true,
-    rowFor: () => (row) => row,
-  }),
-  createWebhookRoutes({
-    webhooks,
-    ingress: () => ({ available: false, baseUrl: "" }),
-    visible: allVisible,
   }),
 ];
 

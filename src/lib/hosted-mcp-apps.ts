@@ -1,7 +1,6 @@
 import { Blocks, type LucideIcon } from "lucide-react";
 
 import type { LocaleKey } from "@/locales";
-import { POSTIZ_SERVER } from "../../shared/postiz";
 
 export interface HostedMcpApp {
   /** The card's id (`data-app-tile`) and the name the server is added under (then `-2`, `-3`…): a valid server name. */
@@ -83,7 +82,7 @@ export function hostedConnections(
 }
 
 export function ownMcpServer(server: ServerAddress & { name: string }): boolean {
-  return server.url === undefined || !(hostedMcpApp(server) || server.name === POSTIZ_SERVER);
+  return server.url === undefined || !hostedMcpApp(server);
 }
 
 export function mcpServerConnected(server: { enabled: boolean; auth?: "signed-in" | "needs-sign-in" }): boolean {

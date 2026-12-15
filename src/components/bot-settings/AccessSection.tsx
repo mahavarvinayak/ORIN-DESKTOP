@@ -4,7 +4,6 @@ import { ChevronDown, ChevronRight, FolderOpen, Plus } from "lucide-react";
 
 import { api, type Bot } from "@/state/store";
 import { useBotEditor } from "./BotEditorContext";
-import { VpsAliasField } from "./VpsAliasField";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
@@ -569,7 +568,6 @@ export function CloudPreference({ bot, patch }: { bot: Bot; patch: ReturnType<ty
         </div>
       )}
       {/* A saved bot only: a new bot starts on the default server, and new-bot defaults never name one. */}
-      {bot.cloudBackend === "vps" && !draft && <VpsAliasField bot={bot} />}
       {!bot.computer && bot.cloudBackend === "vps" && (
         <div className="mt-3 flex items-center justify-between gap-4 rounded-lg bg-inset px-3 py-2.5">
           <div className="min-w-0">

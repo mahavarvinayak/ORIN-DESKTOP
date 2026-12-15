@@ -1,4 +1,4 @@
-import { StrictMode, Suspense, lazy } from "react";
+import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import App from "./App";
@@ -11,10 +11,6 @@ import { applySkinChoice, readSkinChoice } from "@/lib/skins";
 import { startTheme } from "@/lib/theme/runtime";
 import "./styles.css";
 
-const LandingPage = lazy(async () => ({
-  default: (await import("@/landing/LandingPage")).LandingPage,
-}));
-
 settleInterfaceMode();
 applySkinChoice(readSkinChoice());
 applyFont(readFont());
@@ -22,23 +18,10 @@ startTheme();
 void loadPageLanguage();
 void bootstrapBrand();
 
-const path = window.location.pathname;
-const isLanding = path === "/landing" || path.startsWith("/landing/");
-
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <PageBoundary>
-      {isLanding ? (
-        <Suspense fallback={null}>
-          <LandingPage
-            onNavigate={(to) => {
-              window.location.href = to;
-            }}
-          />
-        </Suspense>
-      ) : (
-        <App />
-      )}
+      <App />
     </PageBoundary>
   </StrictMode>,
 );

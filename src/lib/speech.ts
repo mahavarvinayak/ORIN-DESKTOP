@@ -3,7 +3,8 @@ import { keyEntry, savedState, type KeyId } from "@/components/keys/key-catalog"
 import type { LocaleKey } from "@/locales";
 import type { ConfigStatus } from "@/state/store";
 import { desktopCapabilitiesNow } from "./desktop";
-import { fishSpeech, type SpeechBridge } from "./fish-speech";
+export type SpeechBridge = { speechStart: (opts?: any) => Promise<any>; speechStop: () => Promise<any>; speechFinish: () => Promise<any>; onSpeechTranscript: (cb: (line: { partial?: boolean; text?: string; error?: string }) => void) => () => void; onSpeechEnd: (cb: (ev: { code?: number; reason?: string; message?: string }) => void) => () => void; };
+const fishSpeech: SpeechBridge = { speechStart: async () => ({ ok: false }), speechStop: async () => {}, speechFinish: async () => {}, onSpeechTranscript: () => () => {}, onSpeechEnd: () => () => {} };
 
 /** Quiet after speech that ends the person's turn in a call, through the Mac's helper or Fish Audio alike: long enough
  * for a short thinking pause mid-sentence. */
@@ -99,3 +100,4 @@ export function callSpeechEndNote(reason: string | undefined): LocaleKey {
 export function callSpeechEndFix(reason: string | undefined): KeyId | null {
   return reason === "speech-language-missing" || reason === "speech-unavailable" ? listenKeyId("fish") : null;
 }
+

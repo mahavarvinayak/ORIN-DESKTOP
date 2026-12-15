@@ -21,7 +21,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         index: page("./index.html"),
-        landing: page("./landing.html"),
       },
       output: {
         experimentalMinChunkSize: 10_000,

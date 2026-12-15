@@ -456,7 +456,7 @@ function OrinMainShell({ onNavigate }: { onNavigate: (path: string) => void }) {
             ) : activeView === "routines" ? (
               <TriggersPage
                 onBack={() => dispatch({ type: "showChat" })}
-                onOpenRoom={(id) => {
+                onOpenRoom={(id: string) => {
                   const targetGroup = groups.find((g) => g.id === id);
                   if (targetGroup) dispatch({ type: "select", id: targetGroup.id });
                   dispatch({ type: "showChat" });
