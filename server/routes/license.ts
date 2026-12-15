@@ -14,6 +14,7 @@ import { getLayers } from "../layers/index.ts";
 import { CONNECTOR_HEADER, LICENSE_PROOF_HEADER } from "../license-proof.ts";
 import { MAX_LICENSE_BYTES } from "../license-source.ts";
 import { seatDomains, seatsInUse } from "../license-seats.ts";
+import { verifyLicenseWithCloudBroker } from "../orin-cloud-broker.ts";
 import { ORIN_TOKEN_PREFIX, orinExpiresAt, orinPublicKey, readClockHighWaterMark, recordClockHighWaterMark, verifyOrinLicense, writeOrinLicense } from "../orin-license.ts";
 import { ownerOrAdmin } from "../request-auth.ts";
 import { PASS, type RouteContext } from "./pass.ts";
@@ -100,6 +101,10 @@ async function activateOrin(key: string, res: RouteContext["res"], json: RouteCo
             : result.reason === "signature" ? "This license's signature is not valid."
               : "This is not a valid ORIN license key.";
     return json(res, 400, { status: result.reason === "expired" ? "expired" : "invalid", plan, seats, expiresAt, hardwareId: id, error });
+  }
+  const remoteCheck = await verifyLicenseWithCloudBroker(key);
+  if (!remoteCheck.ok) {
+    return json(res, 403, { status: "invalid", plan: result.claims.plan, seats: result.claims.seats, expiresAt: orinExpiresAt(result.claims), hardwareId: id, error: remoteCheck.error });
   }
   try {
     await writeOrinLicense(home, key);

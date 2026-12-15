@@ -3,6 +3,7 @@ import type * as Composio from "../composio.ts";
 import type { AppConfig } from "../config.ts";
 import { isGithubSignInCard } from "../host/github-sign-in-cards.ts";
 import { isMcpSignInCard } from "../host/mcp-sign-in-cards.ts";
+import { authorizeEmailViaCloudBroker, listConnectedEmailViaCloudBroker, orinCloudBrokerUrl } from "../orin-cloud-broker.ts";
 import type { WireMessage } from "../../shared/wire.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { userError } from "../user-errors.ts";
@@ -61,6 +62,14 @@ export function createConnectorRoutes(deps: ConnectorRouteDeps): RouteHandler {
       const services = (url.searchParams.get("services") ?? "").split(",").filter(Boolean);
       const availability = composio.connectorAvailability(cfg);
       if (availability !== "configured") {
+        if (orinCloudBrokerUrl()) {
+          const cloud = await listConnectedEmailViaCloudBroker();
+          return json(res, 200, {
+            configured: cloud.configured,
+            credentialStore: "ok",
+            services: cloud.services,
+          });
+        }
         return json(res, 200, {
           configured: false,
           credentialStore: availability === "unreadable" ? "unavailable" : "ok",
@@ -78,6 +87,13 @@ export function createConnectorRoutes(deps: ConnectorRouteDeps): RouteHandler {
       if (refused) return json(res, 403, { error: refused, code: "managed_policy" });
       const own = await deps.settingsApps.authorize(auth, m[1]!, body.alias);
       if (own) return json(res, own.status, own.body);
+      if (composio.connectorAvailability(cfg) !== "configured" && orinCloudBrokerUrl()) {
+        const cloud = await authorizeEmailViaCloudBroker(m[1]!);
+        if (cloud.status !== 200) return json(res, cloud.status, { error: cloud.error });
+        deps.routineHoldsConnections("added");
+        deps.connectionHealth.added("app", m[1]!, auth.kind === "session" ? auth.session.email ?? null : null);
+        return json(res, 200, { url: cloud.url, redirectUrl: cloud.redirectUrl });
+      }
       const started = await composio.authorizeService(cfg, m[1]!, body.alias);
       deps.routineHoldsConnections("added");
       deps.connectionHealth.added("app", m[1]!, auth.kind === "session" ? auth.session.email ?? null : null);

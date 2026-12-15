@@ -3,6 +3,7 @@
 import type { AppConfig } from "../config.ts";
 import type * as Composio from "../composio.ts";
 import type { ConnectorServiceState } from "../composio.ts";
+import { listConnectedEmailViaCloudBroker, orinCloudBrokerUrl } from "../orin-cloud-broker.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
@@ -22,8 +23,9 @@ export function createConnectorListingRoutes(deps: ConnectorListingDeps): RouteH
     if (path === "/api/connectors/catalog") {
       const cfg = deps.cfg();
       const { cards, source, pagination } = await composio.listToolkits(cfg);
+      const cloudReady = Boolean(orinCloudBrokerUrl());
       return json(res, 200, {
-        configured: composio.configured(cfg),
+        configured: composio.configured(cfg) || cloudReady,
         mode: composio.connectionMode(cfg),
         setup: composio.connectorSetup(cfg, deps.managedHost),
         source,
@@ -35,6 +37,15 @@ export function createConnectorListingRoutes(deps: ConnectorListingDeps): RouteH
       const cfg = deps.cfg();
       const availability = composio.connectorAvailability(cfg);
       if (availability !== "configured") {
+        if (orinCloudBrokerUrl()) {
+          const cloud = await listConnectedEmailViaCloudBroker();
+          return json(res, 200, {
+            configured: cloud.configured,
+            credentialStore: "ok",
+            inventoryComplete: true,
+            services: cloud.services,
+          });
+        }
         return json(res, 200, {
           configured: false,
           credentialStore: availability === "unreadable" ? "unavailable" : "ok",
