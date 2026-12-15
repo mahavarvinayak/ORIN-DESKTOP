@@ -43,12 +43,6 @@ const bridge = {
   license: {
     activate: (key) => ipcRenderer.invoke("license:activate", key),
   },
-  crm: {
-    approve: (payload) => ipcRenderer.invoke("crm:action", { type: "approve", payload }),
-    deny: (payload) => ipcRenderer.invoke("crm:action", { type: "deny", payload }),
-    send: (payload) => ipcRenderer.invoke("crm:action", { type: "send", payload }),
-    retry: (payload) => ipcRenderer.invoke("crm:action", { type: "retry", payload }),
-  },
   onOpenSettings: (cb) => {
     appSettingsListeners.add(cb);
     if (pendingSettingsAction) {

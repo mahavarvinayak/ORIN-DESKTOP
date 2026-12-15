@@ -1,4 +1,5 @@
-import { Linkedin, Mail, Plug, Unplug, Wifi } from "lucide-react";
+import { Mail, Plug, Unplug, Wifi } from "lucide-react";
+import { GmailLogo, LinkedInLogo } from "@/components/BrandLogos";
 
 import { EmptyState } from "../components/EmptyState";
 import { ErrorState } from "../components/ErrorState";
@@ -61,7 +62,6 @@ interface ConnectionCardProps {
 }
 
 function ConnectionCard({ connection, actions, mailOAuth }: ConnectionCardProps) {
-  const Icon = connection.kind === "mail" ? Mail : Linkedin;
   const busy = actions.pending && actions.kind === connection.kind;
   const oauthBusy = mailOAuth.phase === "starting" || mailOAuth.phase === "waiting";
   const connected = connection.status === "connected";
@@ -80,7 +80,7 @@ function ConnectionCard({ connection, actions, mailOAuth }: ConnectionCardProps)
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-inset text-ink-secondary">
-            <Icon size={16} aria-hidden="true" />
+            {connection.kind === "mail" ? <GmailLogo size={18} /> : <LinkedInLogo size={18} />}
           </span>
           <div className="min-w-0">
             <h2 className="truncate text-[14px] font-semibold text-ink">

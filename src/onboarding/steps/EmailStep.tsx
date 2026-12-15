@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Check, Loader2, Lock, X } from "lucide-react";
+import { Check, ExternalLink, Loader2, Lock, X } from "lucide-react";
+import { GmailLogo, OutlookLogo } from "@/components/BrandLogos";
 import { safeHttpUrl } from "@/lib/app-links";
 import { cn } from "@/lib/cn";
 import { serverFetch } from "@/lib/relay-server";
@@ -8,8 +9,8 @@ import {
 } from "./step-ui";
 
 export const EMAIL_MODES = [
-  { id: "composio", label: "Composio OAuth" },
-  { id: "smtp", label: "SMTP" },
+  { id: "composio", label: "OAuth (Gmail & Outlook)" },
+  { id: "smtp", label: "SMTP / IMAP" },
 ] as const;
 
 export type EmailMode = (typeof EMAIL_MODES)[number]["id"];
@@ -70,7 +71,9 @@ function detailOf(body: unknown): string | null {
 }
 
 function urlOf(body: unknown): string | null {
-  return isRecord(body) && typeof body.url === "string" ? safeHttpUrl(body.url) : null;
+  if (!isRecord(body)) return null;
+  const raw = typeof body.url === "string" ? body.url : typeof body.redirectUrl === "string" ? body.redirectUrl : null;
+  return raw ? safeHttpUrl(raw) : null;
 }
 
 function mailboxOf(value: unknown): MailboxSummary | null {
@@ -124,13 +127,6 @@ function connectAnswerOf(value: unknown): ConnectAnswer | null {
   return { ok: true, account, sending, ...(inboxCount === undefined ? {} : { inboxCount }) };
 }
 
-function oauthAppFor(address: string): "gmail" | "outlook" | null {
-  const domain = address.trim().toLowerCase().split("@")[1] ?? "";
-  if (/(^|\.)(gmail|googlemail)\.com$/.test(domain)) return "gmail";
-  if (/(^|\.)(outlook|hotmail|live|msn)\.com$/.test(domain)) return "outlook";
-  return null;
-}
-
 async function openExternal(url: string): Promise<boolean> {
   const bridge = typeof window === "undefined" ? undefined : window.ogb?.openExternal;
   if (!bridge) return false;
@@ -160,18 +156,19 @@ export interface EmailStepProps {
   address: string;
   onModeChange: (mode: EmailMode) => void;
   onAddressChange: (address: string) => void;
+  onNext?: () => void;
   onSkip: () => void;
   onBack?: () => void;
 }
 
-export function EmailStep({ mode, address, onModeChange, onAddressChange, onSkip, onBack }: EmailStepProps) {
+export function EmailStep({ mode, address, onModeChange, onAddressChange, onNext, onSkip, onBack }: EmailStepProps) {
   const [password, setPassword] = useState("");
   const [touched, setTouched] = useState(false);
   const [mailboxes, setMailboxes] = useState<MailboxSummary[]>([]);
   const [mailboxState, setMailboxState] = useState<"loading" | "ready" | "error">("loading");
   const [loadingError, setLoadingError] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"oauth" | "smtp" | null>(null);
+  const [busy, setBusy] = useState<"gmail" | "outlook" | "smtp" | null>(null);
   const [notice, setNotice] = useState<ConnectNotice | null>(null);
   const [authLink, setAuthLink] = useState<string | null>(null);
   const empty = address.trim().length === 0;
@@ -206,72 +203,22 @@ export function EmailStep({ mode, address, onModeChange, onAddressChange, onSkip
     return () => { cancelled = true; };
   }, []);
 
-  const connect = async () => {
-    setTouched(true);
-    if (empty) return;
+  const connectOAuth = async (provider: "gmail" | "outlook") => {
     setNotice(null);
     setAuthLink(null);
-
-    if (mode === "smtp") {
-      if (!password) {
-        setNotice({ kind: "error", text: "Enter the password for this mailbox." });
-        return;
-      }
-      setBusy("smtp");
-      try {
-        const response = await serverFetch("/api/email/accounts", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ address: address.trim(), password }),
-        });
-        const body = await readJson(response);
-        if (!response.ok) {
-          setNotice({ kind: "error", text: detailOf(body) ?? `The server answered ${response.status}.` });
-          return;
-        }
-        const answer = connectAnswerOf(body);
-        if (!answer) {
-          setNotice({ kind: "error", text: "The server's answer didn't make sense." });
-          return;
-        }
-        if (!answer.ok) {
-          setNotice({ kind: "error", text: answer.error });
-          return;
-        }
-        const account = answer.account;
-        setPassword("");
-        setMailboxes((current) => [...current.filter((item) => item.address !== account.address), account]);
-        setNotice({
-          kind: "ok",
-          text: answer.sending.ok
-            ? `Connected ${account.address}${answer.inboxCount === undefined ? "." : ` (${answer.inboxCount} messages in the inbox).`}`
-            : `Connected ${account.address}, but sending doesn't work yet.`,
-          reading: account.imapHost,
-          sending: {
-            ok: answer.sending.ok,
-            ...(account.smtpHost ? { host: account.smtpHost } : {}),
-            ...(answer.sending.problem ? { problem: answer.sending.problem } : {}),
-          },
-        });
-      } catch {
-        setNotice({ kind: "error", text: UNREACHABLE });
-      } finally {
-        setBusy(null);
-      }
-      return;
-    }
-
-    const app = oauthAppFor(address);
-    if (!app) {
-      setNotice({ kind: "error", text: "Composio sign-in is available for Gmail and Outlook addresses. Use SMTP for this address." });
-      return;
-    }
-    setBusy("oauth");
+    setBusy(provider);
     try {
-      const response = await serverFetch(`/api/connectors/${app}/authorize`, { method: "POST" });
+      const response = await serverFetch(`/api/connectors/${provider}/authorize`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(address.trim() ? { alias: address.trim() } : {}),
+      });
       const body = await readJson(response);
       if (!response.ok) {
-        setNotice({ kind: "error", text: detailOf(body) ?? `The server answered ${response.status}.` });
+        setNotice({
+          kind: "error",
+          text: detailOf(body) ?? `Could not start ${provider === "gmail" ? "Gmail" : "Outlook"} OAuth (${response.status}).`,
+        });
         return;
       }
       const url = urlOf(body);
@@ -282,7 +229,9 @@ export function EmailStep({ mode, address, onModeChange, onAddressChange, onSkip
       const opened = await openExternal(url);
       setNotice({
         kind: "ok",
-        text: opened ? "Opened the sign-in page in your browser." : "Open the sign-in page to finish connecting.",
+        text: opened
+          ? `Opened ${provider === "gmail" ? "Google" : "Microsoft"} sign-in in your browser. Finish signing in, then click Continue.`
+          : "Open the sign-in link below to finish connecting.",
       });
       if (!opened) setAuthLink(url);
     } catch {
@@ -292,12 +241,66 @@ export function EmailStep({ mode, address, onModeChange, onAddressChange, onSkip
     }
   };
 
+  const connectSmtp = async () => {
+    setTouched(true);
+    if (empty) return;
+    setNotice(null);
+    setAuthLink(null);
+    if (!password) {
+      setNotice({ kind: "error", text: "Enter the app password for this mailbox." });
+      return;
+    }
+    setBusy("smtp");
+    try {
+      const response = await serverFetch("/api/email/accounts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ address: address.trim(), password }),
+      });
+      const body = await readJson(response);
+      if (!response.ok) {
+        setNotice({ kind: "error", text: detailOf(body) ?? `The server answered ${response.status}.` });
+        return;
+      }
+      const answer = connectAnswerOf(body);
+      if (!answer) {
+        setNotice({ kind: "error", text: "The server's answer didn't make sense." });
+        return;
+      }
+      if (!answer.ok) {
+        setNotice({ kind: "error", text: answer.error });
+        return;
+      }
+      const account = answer.account;
+      setPassword("");
+      setMailboxes((current) => [...current.filter((item) => item.address !== account.address), account]);
+      setNotice({
+        kind: "ok",
+        text: answer.sending.ok
+          ? `Connected ${account.address}${answer.inboxCount === undefined ? "." : ` (${answer.inboxCount} messages in the inbox).`}`
+          : `Connected ${account.address}, but sending doesn't work yet.`,
+        reading: account.imapHost,
+        sending: {
+          ok: answer.sending.ok,
+          ...(account.smtpHost ? { host: account.smtpHost } : {}),
+          ...(answer.sending.problem ? { problem: answer.sending.problem } : {}),
+        },
+      });
+    } catch {
+      setNotice({ kind: "error", text: UNREACHABLE });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const hasConnected = mailboxes.length > 0 || notice?.kind === "ok";
+
   return (
     <section aria-labelledby="orin-step-email-title" aria-busy={busy !== null || mailboxState === "loading"} data-email-mode={mode}>
       <StepHeading
         id="orin-step-email-title"
         title="Email"
-        body="Connect the inbox ORIN should read and draft from."
+        body="Connect any Gmail, Google Workspace, Outlook, Microsoft 365, or SMTP/IMAP inbox."
       />
 
       <div role="group" aria-label="Connection type" className="mt-6 flex flex-wrap gap-2">
@@ -325,43 +328,96 @@ export function EmailStep({ mode, address, onModeChange, onAddressChange, onSkip
         })}
       </div>
 
-      <div className="mt-5">
-        <label htmlFor="orin-email-address" className="text-[13px] font-medium text-ink">Email address</label>
-        <input
-          id="orin-email-address"
-          type="email"
-          value={address}
-          autoComplete="email"
-          placeholder="you@company.com"
-          aria-invalid={touched && empty ? true : undefined}
-          aria-describedby={touched && empty ? "orin-email-address-error" : undefined}
-          onChange={(event) => onAddressChange(event.target.value)}
-          onBlur={() => setTouched(true)}
-          className={FIELD_CLASS}
-        />
-        <FieldError id="orin-email-address-error" message={touched && empty ? "Enter the address you want ORIN to use." : undefined} />
-      </div>
-
-      {mode === "smtp" ? (
-        <div className="mt-5">
-          <label htmlFor="orin-email-password" className="text-[13px] font-medium text-ink">Password</label>
-          <input
-            id="orin-email-password"
-            type="password"
-            value={password}
-            autoComplete="off"
-            onChange={(event) => setPassword(event.target.value)}
-            className={FIELD_CLASS}
-          />
-          <p className="mt-1.5 flex items-center gap-1.5 text-[12px] leading-4 text-ink-tertiary">
-            <Lock className="size-3" aria-hidden="true" />
-            Kept in memory for this setup only. It is never saved.
+      {mode === "composio" ? (
+        <div className="mt-5 space-y-3">
+          <p className="text-[13px] leading-[18px] text-ink-secondary">
+            Works for personal and custom-domain business emails hosted on Google Workspace or Microsoft 365.
           </p>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void connectOAuth("gmail")}
+              className="flex items-center justify-between gap-3 rounded-xl border border-hairline bg-card px-3.5 py-3 text-left transition-colors hover:border-ink/20 hover:bg-raised disabled:opacity-50"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-hairline bg-panel">
+                  <GmailLogo size={20} />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[13px] font-semibold text-ink">Gmail / Workspace</p>
+                  <p className="truncate text-[11px] text-ink-tertiary">Google OAuth sign-in</p>
+                </div>
+              </div>
+              {busy === "gmail" ? <Loader2 className="size-4 shrink-0 animate-spin text-accent" /> : <ExternalLink className="size-3.5 shrink-0 text-ink-tertiary" />}
+            </button>
+
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void connectOAuth("outlook")}
+              className="flex items-center justify-between gap-3 rounded-xl border border-hairline bg-card px-3.5 py-3 text-left transition-colors hover:border-ink/20 hover:bg-raised disabled:opacity-50"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-hairline bg-panel">
+                  <OutlookLogo size={20} />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[13px] font-semibold text-ink">Outlook / 365</p>
+                  <p className="truncate text-[11px] text-ink-tertiary">Microsoft OAuth sign-in</p>
+                </div>
+              </div>
+              {busy === "outlook" ? <Loader2 className="size-4 shrink-0 animate-spin text-accent" /> : <ExternalLink className="size-3.5 shrink-0 text-ink-tertiary" />}
+            </button>
+          </div>
         </div>
       ) : (
-        <p className="mt-4 text-[13px] leading-[18px] text-ink-secondary">
-          Sign in with Composio for a Gmail or Outlook address. Other addresses can use SMTP.
-        </p>
+        <>
+          <div className="mt-5">
+            <label htmlFor="orin-email-address" className="text-[13px] font-medium text-ink">Email address</label>
+            <input
+              id="orin-email-address"
+              type="email"
+              value={address}
+              autoComplete="email"
+              placeholder="you@company.com"
+              aria-invalid={touched && empty ? true : undefined}
+              aria-describedby={touched && empty ? "orin-email-address-error" : undefined}
+              onChange={(event) => onAddressChange(event.target.value)}
+              onBlur={() => setTouched(true)}
+              className={FIELD_CLASS}
+            />
+            <FieldError id="orin-email-address-error" message={touched && empty ? "Enter the address you want ORIN to use." : undefined} />
+          </div>
+
+          <div className="mt-4">
+            <label htmlFor="orin-email-password" className="text-[13px] font-medium text-ink">App Password</label>
+            <input
+              id="orin-email-password"
+              type="password"
+              value={password}
+              autoComplete="off"
+              onChange={(event) => setPassword(event.target.value)}
+              className={FIELD_CLASS}
+            />
+            <p className="mt-1.5 flex items-center gap-1.5 text-[12px] leading-4 text-ink-tertiary">
+              <Lock className="size-3" aria-hidden="true" />
+              Stored securely in your local system keychain only.
+            </p>
+          </div>
+
+          <div className="mt-4">
+            <button
+              type="button"
+              className={PRIMARY_BUTTON}
+              onClick={() => void connectSmtp()}
+              disabled={empty || busy !== null || unavailable !== null || !password}
+              aria-busy={busy === "smtp"}
+            >
+              {busy === "smtp" ? <><Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />Connecting…</> : "Connect Mailbox"}
+            </button>
+          </div>
+        </>
       )}
 
       <div className="mt-5 rounded-xl border border-hairline p-4" data-email-mailboxes={mailboxState}>
@@ -424,16 +480,12 @@ export function EmailStep({ mode, address, onModeChange, onAddressChange, onSkip
 
       <StepActions>
         {onBack ? <button type="button" className={QUIET_BUTTON} onClick={onBack} disabled={busy !== null}>Back</button> : null}
-        <button
-          type="button"
-          className={PRIMARY_BUTTON}
-          onClick={() => void connect()}
-          disabled={empty || busy !== null || unavailable !== null || (mode === "smtp" && !password)}
-          aria-busy={busy !== null}
-        >
-          {busy ? <><Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />Connecting…</> : "Connect"}
+        {hasConnected && onNext ? (
+          <button type="button" className={PRIMARY_BUTTON} onClick={onNext} disabled={busy !== null}>Continue</button>
+        ) : null}
+        <button type="button" className={QUIET_BUTTON} onClick={onSkip} disabled={busy !== null}>
+          {hasConnected ? "Skip" : "Skip for now"}
         </button>
-        <button type="button" className={QUIET_BUTTON} onClick={onSkip} disabled={busy !== null}>Skip</button>
       </StepActions>
     </section>
   );

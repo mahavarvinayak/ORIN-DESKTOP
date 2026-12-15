@@ -62,6 +62,7 @@ function resolveBuildPublicKey() {
 }
 
 const buildPublicKey = resolveBuildPublicKey();
+const buildCloudBrokerUrl = process.env.ORIN_CLOUD_BROKER_URL?.trim() ?? "";
 
 await build({
   entryPoints: ENTRY_POINTS,
@@ -78,6 +79,7 @@ await build({
   logLevel: "info",
   define: {
     __ORIN_BUILD_PUBLIC_KEY__: JSON.stringify(buildPublicKey),
+    __ORIN_CLOUD_BROKER_URL__: JSON.stringify(buildCloudBrokerUrl),
   },
   plugins: [yamlEsmPlugin, serverLocalePlugin],
   banner: NODE_REQUIRE,

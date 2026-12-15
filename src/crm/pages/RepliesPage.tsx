@@ -28,6 +28,21 @@ export function RepliesPage() {
   const [search, setSearch] = useState("");
   const [channels, setChannels] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [markingAll, setMarkingAll] = useState(false);
+
+  const handleMarkAllRead = async () => {
+    const targets = messages.filter((m) => m.status !== "REPLIED");
+    if (targets.length === 0) return;
+    setMarkingAll(true);
+    try {
+      await Promise.allSettled(
+        targets.map((m) => crmClient.update("messages", m.id, { status: "REPLIED" })),
+      );
+      list.refresh();
+    } finally {
+      setMarkingAll(false);
+    }
+  };
 
   const personById = useMemo(() => new Map(people.map((person) => [person.id, person])), [people]);
 
@@ -142,18 +157,15 @@ export function RepliesPage() {
         description="Inbound responses from people in the pipeline."
         meta={<span>{rows.length} replies</span>}
         actions={
-          <span className="inline-flex items-center gap-2">
-            <button
-              type="button"
-              className="ui-button ui-button-sm"
-              disabled
-              title="Not available: the CRM API has no mark-all-read endpoint yet."
-            >
-              <MessageSquareReply size={14} aria-hidden="true" />
-              Mark all read
-            </button>
-            <span className="text-[11px] text-ink-tertiary">No mark-all-read API yet</span>
-          </span>
+          <button
+            type="button"
+            className="ui-button ui-button-sm"
+            disabled={markingAll || messages.length === 0}
+            onClick={() => void handleMarkAllRead()}
+          >
+            <MessageSquareReply size={14} aria-hidden="true" />
+            {markingAll ? "Marking…" : "Mark all read"}
+          </button>
         }
       />
 

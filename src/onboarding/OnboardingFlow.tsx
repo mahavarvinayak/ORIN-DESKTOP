@@ -107,7 +107,7 @@ function StepBody({ draft, dispatch, onFinish, onNavigate }: {
         />
       );
     case "linkedin":
-      return <LinkedInStep onSkip={skip} onBack={back} />;
+      return <LinkedInStep onNext={next} onSkip={skip} onBack={back} />;
     case "email":
       return (
         <EmailStep
@@ -115,6 +115,7 @@ function StepBody({ draft, dispatch, onFinish, onNavigate }: {
           address={draft.answers["email.address"] ?? ""}
           onModeChange={(mode) => dispatch({ type: "answer", field: "email.mode", value: mode })}
           onAddressChange={(address) => dispatch({ type: "answer", field: "email.address", value: address })}
+          onNext={next}
           onSkip={skip}
           onBack={back}
         />

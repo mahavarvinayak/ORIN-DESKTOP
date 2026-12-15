@@ -1,0 +1,11 @@
+name = "orin-cloud-broker"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Create your free KV namespace once with:
+#   npx wrangler kv namespace create ORIN_LICENSES
+# Then paste the returned id below.
+[[kv_namespaces]]
+binding = "ORIN_LICENSES"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"

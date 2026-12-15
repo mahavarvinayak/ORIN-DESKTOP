@@ -38,7 +38,13 @@ export function lazyScreen<Props>(
   function Screen(props: Props) {
     return (
       <ScreenBoundary name={name}>
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div className="flex min-h-[120px] flex-1 items-center justify-center bg-app/90 text-[12px] text-ink-tertiary">
+              Loading…
+            </div>
+          }
+        >
           {createElement(Lazy, props as Props & object)}
         </Suspense>
       </ScreenBoundary>

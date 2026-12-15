@@ -15,7 +15,7 @@ export function CrmShell({ sidebar, children, sheet, className }: CrmShellProps)
   return (
     <div
       className={cn(
-        "flex h-full min-h-0 w-full overflow-hidden bg-app text-ink",
+        "flex h-dvh min-h-0 w-screen overflow-hidden bg-app text-ink",
         className,
       )}
     >

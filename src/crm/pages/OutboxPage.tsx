@@ -12,6 +12,7 @@ import {
 import { messageActions } from "../api/messageActions";
 import { ApprovalPanel } from "../components/ApprovalPanel";
 import { ApprovalStatus } from "../components/ApprovalStatus";
+import { CRM_INPUT_CLASS, CrmCreateModal } from "../components/CrmCreateModal";
 import { DataTable, type DataTableColumn } from "../components/DataTable";
 import { FilterBar } from "../components/FilterBar";
 import { MutationNotice } from "../components/MutationNotice";
@@ -40,7 +41,39 @@ export function OutboxPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [reconcileOpen, setReconcileOpen] = useState(false);
   const [approvalVersion, setApprovalVersion] = useState(0);
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [newPersonId, setNewPersonId] = useState("");
+  const [newChannel, setNewChannel] = useState<"EMAIL" | "LINKEDIN">("EMAIL");
+  const [newSubject, setNewSubject] = useState("");
+  const [newBody, setNewBody] = useState("");
+  const [composeBusy, setComposeBusy] = useState(false);
+  const [composeError, setComposeError] = useState<string | null>(null);
   const outbox = useOutboxRecord(selectedId);
+
+  const handleCompose = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const body = newBody.trim();
+    if (!body) { setComposeError("Message body is required."); return; }
+    setComposeBusy(true);
+    setComposeError(null);
+    try {
+      await crmClient.create("messages", {
+        person_id: newPersonId || null,
+        channel: newChannel,
+        direction: "OUT",
+        subject: newSubject.trim(),
+        body,
+        status: "DRAFT",
+      });
+      setNewPersonId(""); setNewSubject(""); setNewBody("");
+      setComposeOpen(false);
+      list.refresh();
+    } catch (err) {
+      setComposeError(err instanceof Error ? err.message : "Could not create draft message.");
+    } finally {
+      setComposeBusy(false);
+    }
+  };
 
   useEffect(() => setReconcileOpen(false), [selectedId]);
 
@@ -224,9 +257,8 @@ export function OutboxPage() {
         actions={
           <button
             type="button"
-            className="ui-button ui-button-sm"
-            disabled
-            title="Not available yet: there is no compose form."
+            className="ui-button ui-button-sm ui-button-primary"
+            onClick={() => { setComposeError(null); setComposeOpen(true); }}
           >
             <Send size={14} aria-hidden="true" />
             Compose
@@ -371,6 +403,71 @@ export function OutboxPage() {
             ) : null
           }
         />
+
+        <CrmCreateModal
+          open={composeOpen}
+          title="Compose draft"
+          description="Create a new outbound email or LinkedIn draft in your outbox."
+          submitLabel="Save draft"
+          busy={composeBusy}
+          error={composeError}
+          onClose={() => setComposeOpen(false)}
+          onSubmit={handleCompose}
+        >
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="crm-msg-channel" className="text-[12px] font-medium text-ink">Channel</label>
+              <select
+                id="crm-msg-channel"
+                value={newChannel}
+                onChange={(e) => setNewChannel(e.target.value === "LINKEDIN" ? "LINKEDIN" : "EMAIL")}
+                className={CRM_INPUT_CLASS}
+              >
+                <option value="EMAIL">Email</option>
+                <option value="LINKEDIN">LinkedIn</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="crm-msg-person" className="text-[12px] font-medium text-ink">Recipient</label>
+              <select
+                id="crm-msg-person"
+                value={newPersonId}
+                onChange={(e) => setNewPersonId(e.target.value)}
+                className={CRM_INPUT_CLASS}
+              >
+                <option value="">Select person…</option>
+                {people.map((p) => (
+                  <option key={p.id} value={p.id}>{p.full_name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          {newChannel === "EMAIL" ? (
+            <div>
+              <label htmlFor="crm-msg-subject" className="text-[12px] font-medium text-ink">Subject</label>
+              <input
+                id="crm-msg-subject"
+                type="text"
+                value={newSubject}
+                onChange={(e) => setNewSubject(e.target.value)}
+                placeholder="Quick question about outbound pipeline"
+                className={CRM_INPUT_CLASS}
+              />
+            </div>
+          ) : null}
+          <div>
+            <label htmlFor="crm-msg-body" className="text-[12px] font-medium text-ink">Message *</label>
+            <textarea
+              id="crm-msg-body"
+              rows={5}
+              required
+              value={newBody}
+              onChange={(e) => setNewBody(e.target.value)}
+              placeholder="Write your personalized message…"
+              className={CRM_INPUT_CLASS}
+            />
+          </div>
+        </CrmCreateModal>
       </div>
     </div>
   );

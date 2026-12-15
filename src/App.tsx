@@ -1,5 +1,6 @@
-import { ChevronLeft, Loader2, Menu } from "lucide-react";
+import { ArrowLeft, ChevronLeft, Loader2, Menu } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { serverFetch } from "@/lib/relay-server";
 
 import { ChatNotice } from "@/components/ChatErrorBanner";
 import { ChatView } from "@/components/ChatView";
@@ -23,7 +24,6 @@ import {
   LazyFirstConversationTour,
   LazyGuidedTour,
   LazyORINWelcome,
-  LazyWelcomeGate,
 } from "@/components/lazy-overlays";
 import {
   ActivityPanel,
@@ -33,8 +33,6 @@ import {
   KeyboardShortcutsModal,
   PluginsPanel,
   SettingsModal,
-  SkillsFinderPage,
-  TriggersPage,
   preloadScreens,
 } from "@/components/lazy-screens";
 import { ForkPanel, GroupView, NoEngines } from "@/components/lazy-views";
@@ -124,6 +122,7 @@ function CrmAppBody({ path, onNavigate }: { path: string; onNavigate: (path: str
     <ObjectSidebar
       activeId={record === null && route ? crmObjectForPath(route.path) : crmObjectForPath(path)}
       onSelect={(id) => onNavigate(CRM_PATH_BY_OBJECT[id])}
+      onNavigate={onNavigate}
       savedViews={views.map((view) => ({ id: view.id, label: view.name }))}
       activeViewId={activeView?.id}
       onSelectView={(id) => {
@@ -132,6 +131,16 @@ function CrmAppBody({ path, onNavigate }: { path: string; onNavigate: (path: str
         selectView(view);
         onNavigate(`/crm/${view.object}`);
       }}
+      footer={
+        <button
+          type="button"
+          onClick={() => onNavigate("/")}
+          className="flex w-full items-center justify-center gap-2 rounded-xl border border-hairline bg-raised px-3 py-2 text-[13px] font-medium text-ink transition-colors hover:bg-ink/[0.08]"
+        >
+          <ArrowLeft size={14} aria-hidden="true" />
+          Back to Agents
+        </button>
+      }
     />
   );
 
@@ -453,17 +462,6 @@ function OrinMainShell({ onNavigate }: { onNavigate: (path: string) => void }) {
               <div className="flex min-w-0 flex-1 overflow-y-auto">
                 <NoEngines />
               </div>
-            ) : activeView === "routines" ? (
-              <TriggersPage
-                onBack={() => dispatch({ type: "showChat" })}
-                onOpenRoom={(id: string) => {
-                  const targetGroup = groups.find((g) => g.id === id);
-                  if (targetGroup) dispatch({ type: "select", id: targetGroup.id });
-                  dispatch({ type: "showChat" });
-                }}
-              />
-            ) : activeView === "skills" ? (
-              <SkillsFinderPage />
             ) : group ? (
               <GroupView group={group} />
             ) : shownBot ? (
@@ -502,7 +500,6 @@ function OrinMainShell({ onNavigate }: { onNavigate: (path: string) => void }) {
       )}
       <CommandPalette />
       <NewBotNameHost />
-      <LazyWelcomeGate viewer={viewer} />
       <LazyORINWelcome viewer={viewer} />
       <LazyGuidedTour />
       <LazyFirstConversationTour />
@@ -512,6 +509,7 @@ function OrinMainShell({ onNavigate }: { onNavigate: (path: string) => void }) {
 
 export default function App() {
   const [route, setRoute] = useState(() => window.location.pathname);
+  const [bootChecked, setBootChecked] = useState(() => window.location.pathname.startsWith("/onboarding"));
 
   const navigate = useCallback((to: string) => {
     if (to === window.location.pathname) return;
@@ -525,12 +523,52 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  // First-run boot gate: enforce License -> Parallax Engine Installer -> Welcome -> Onboarding
+  useEffect(() => {
+    if (bootChecked) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await serverFetch("/api/onboarding/status", { signal: AbortSignal.timeout(8_000) });
+        if (res.ok) {
+          const data = (await res.json()) as { licensed?: boolean; onboardingCompleted?: boolean };
+          if (!cancelled && !data.onboardingCompleted) {
+            window.history.replaceState(null, "", "/onboarding");
+            setRoute("/onboarding");
+          }
+        }
+      } catch {
+        // If status check fails momentarily, fall through gracefully
+      } finally {
+        if (!cancelled) setBootChecked(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [bootChecked]);
+
+  if (!bootChecked) {
+    return (
+      <div className="flex h-dvh w-screen flex-col items-center justify-center gap-3 bg-[#080A0F] text-slate-200">
+        <Loader2 size={20} className="animate-spin text-amber-300" />
+        <span className="font-mono text-[12px] tracking-[0.12em] text-slate-400 uppercase">Initializing ORIN…</span>
+      </div>
+    );
+  }
+
   if (route.startsWith("/onboarding")) {
-    return <OnboardingFlow onNavigate={navigate} onFinish={() => navigate("/")} />;
+    return (
+      <div className="h-dvh w-screen overflow-y-auto bg-app text-ink">
+        <OnboardingFlow onNavigate={navigate} onFinish={() => navigate("/")} />
+      </div>
+    );
   }
 
   if (route.startsWith("/crm")) {
-    return <CrmApp path={route} onNavigate={navigate} />;
+    return (
+      <DesktopCapabilitiesProvider>
+        <CrmApp path={route} onNavigate={navigate} />
+      </DesktopCapabilitiesProvider>
+    );
   }
 
   return (

@@ -1,10 +1,12 @@
 // Owner/admin API for finishing ORIN onboarding. A client session never reaches this: request-auth denies any route
 // not on its allow-list.
 import { getCrmService } from "../crm/service.ts";
+import { editionStatus } from "../enterprise.ts";
 import { ownerOrAdmin } from "../request-auth.ts";
 import { PASS, type RouteHandler } from "./pass.ts";
 
 const PATH = "/api/onboarding/complete";
+const STATUS_PATH = "/api/onboarding/status";
 const SETTING_KEY = "onboarding_state";
 const MAX_BODY_BYTES = 16_000;
 const MAX_HINTS = 100;
@@ -108,10 +110,20 @@ function parseState(body: unknown, previous: OnboardingState | null, now: string
 }
 
 export const onboardingRoutes: RouteHandler = async ({ req, res, path, method, auth, json, readBody }) => {
-  if (path !== PATH) return PASS;
+  if (path !== PATH && path !== STATUS_PATH) return PASS;
   if (!ownerOrAdmin(auth)) return json(res, 403, { error: "forbidden" });
   // callRoute's fake res has no setHeader; the real ServerResponse always does.
   if (typeof res.setHeader === "function") res.setHeader("Cache-Control", "no-store");
+
+  if (path === STATUS_PATH) {
+    if (method !== "GET") return json(res, 405, { error: "method not allowed" });
+    const settings = getCrmService().repositories.settings;
+    const state = storedState(settings.get(SETTING_KEY)?.value);
+    const licensed = editionStatus().edition === "enterprise";
+    const onboardingCompleted = Boolean(state?.completedAt);
+    return json(res, 200, { licensed, onboardingCompleted, state });
+  }
+
   if (method !== "POST") return json(res, 405, { error: "method not allowed" });
   if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
     return json(res, 415, { error: "content-type must be application/json" });

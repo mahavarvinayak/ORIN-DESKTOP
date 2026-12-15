@@ -20,6 +20,9 @@ const UI_DEV_URL = process.env.ORIN_DEV_URL || "http://127.0.0.1:5173";
 app.setName("ORIN");
 if (process.platform === "win32") {
   app.setAppUserModelId("com.orin.desktop");
+  // Prevent Electron 43 Windows integrated-GPU compositing black-frame glitches
+  app.commandLine.appendSwitch("disable-gpu-sandbox");
+  app.commandLine.appendSwitch("ignore-gpu-blocklist");
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -107,7 +110,10 @@ function spawnOrinServer() {
   serverProc.once("exit", (code) => {
     serverProc = null;
     if (!quitting) {
-      console.error(`[orin] server exited unexpectedly (${code ?? "unknown"})`);
+      console.error(`[orin] server exited unexpectedly (${code ?? "unknown"}); restarting...`);
+      setTimeout(() => {
+        if (!quitting && !serverProc) spawnOrinServer();
+      }, 1000);
     }
   });
 }
@@ -145,9 +151,10 @@ function createMainWindow() {
     height: 840,
     minWidth: 920,
     minHeight: 620,
+    show: false,
     title: "ORIN",
     icon: iconPath,
-    backgroundColor: "#111114",
+    backgroundColor: "#080A0F",
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
@@ -156,6 +163,10 @@ function createMainWindow() {
       sandbox: false,
       additionalArguments: [`--omb-local-origin=${SERVER_ORIGIN}`],
     },
+  });
+
+  mainWindow.once("ready-to-show", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -229,9 +240,6 @@ function registerIpc() {
       body: JSON.stringify({ key }),
     });
     return res.json();
-  });
-  ipcMain.handle("crm:action", async (_e, payload) => {
-    return { ok: true, payload };
   });
 }
 

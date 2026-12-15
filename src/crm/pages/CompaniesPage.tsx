@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Plus, Trash2, Upload } from "lucide-react";
 
 import { crmClient } from "../api/client";
+import { CRM_INPUT_CLASS, CrmCreateModal } from "../components/CrmCreateModal";
 import { DataTable, type DataTableColumn } from "../components/DataTable";
 import { ExportCsvButton } from "../components/ExportCsvButton";
 import { FilterBar } from "../components/FilterBar";
@@ -27,6 +28,36 @@ export function CompaniesPage() {
   const [sizes, setSizes] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newDomain, setNewDomain] = useState("");
+  const [newSize, setNewSize] = useState("");
+  const [newSummary, setNewSummary] = useState("");
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  const handleCreateCompany = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const name = newName.trim();
+    if (!name) { setCreateError("Company name is required."); return; }
+    setCreateBusy(true);
+    setCreateError(null);
+    try {
+      await crmClient.create("companies", {
+        name,
+        domain: newDomain.trim(),
+        size: newSize.trim(),
+        summary: newSummary.trim(),
+      });
+      setNewName(""); setNewDomain(""); setNewSize(""); setNewSummary("");
+      setCreateOpen(false);
+      list.refresh();
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : "Could not create company.");
+    } finally {
+      setCreateBusy(false);
+    }
+  };
   const { activeView, selectView } = useSavedViewsContext();
 
   useEffect(() => {
@@ -173,9 +204,8 @@ export function CompaniesPage() {
             </button>
             <button
               type="button"
-              className="ui-button ui-button-sm"
-              disabled
-              title="Not available yet: there is no create-company form."
+              className="ui-button ui-button-sm ui-button-primary"
+              onClick={() => { setCreateError(null); setCreateOpen(true); }}
             >
               <Plus size={14} aria-hidden="true" />
               New company
@@ -255,6 +285,65 @@ export function CompaniesPage() {
           onClose={() => setImportOpen(false)}
           onImported={list.refresh}
         />
+
+        <CrmCreateModal
+          open={createOpen}
+          title="New company"
+          description="Add a target company to your ORIN CRM pipeline."
+          submitLabel="Create company"
+          busy={createBusy}
+          error={createError}
+          onClose={() => setCreateOpen(false)}
+          onSubmit={handleCreateCompany}
+        >
+          <div>
+            <label htmlFor="crm-co-name" className="text-[12px] font-medium text-ink">Company name *</label>
+            <input
+              id="crm-co-name"
+              type="text"
+              required
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Acme Systems"
+              className={CRM_INPUT_CLASS}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="crm-co-domain" className="text-[12px] font-medium text-ink">Domain</label>
+              <input
+                id="crm-co-domain"
+                type="text"
+                value={newDomain}
+                onChange={(e) => setNewDomain(e.target.value)}
+                placeholder="acme.io"
+                className={CRM_INPUT_CLASS}
+              />
+            </div>
+            <div>
+              <label htmlFor="crm-co-size" className="text-[12px] font-medium text-ink">Team size</label>
+              <input
+                id="crm-co-size"
+                type="text"
+                value={newSize}
+                onChange={(e) => setNewSize(e.target.value)}
+                placeholder="50-200"
+                className={CRM_INPUT_CLASS}
+              />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="crm-co-summary" className="text-[12px] font-medium text-ink">Notes / Summary</label>
+            <textarea
+              id="crm-co-summary"
+              rows={3}
+              value={newSummary}
+              onChange={(e) => setNewSummary(e.target.value)}
+              placeholder="B2B SaaS, Series A, actively hiring outbound reps."
+              className={CRM_INPUT_CLASS}
+            />
+          </div>
+        </CrmCreateModal>
       </div>
     </div>
   );

@@ -87,10 +87,17 @@ export function CrmOverviewPage() {
             <Upload size={14} aria-hidden="true" />
             Import CSV
           </button>
-          <a href="/crm/outbox" className={QUICK_ACTION}>
+          <button
+            type="button"
+            className={QUICK_ACTION}
+            onClick={() => {
+              window.history.pushState(null, "", "/crm/outbox");
+              window.dispatchEvent(new PopStateEvent("popstate"));
+            }}
+          >
             <Inbox size={14} aria-hidden="true" />
             Open outbox
-          </a>
+          </button>
         </div>
       </section>
 

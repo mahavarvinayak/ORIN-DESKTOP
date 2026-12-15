@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { CalendarClock, CheckSquare } from "lucide-react";
 
 import { crmClient } from "../api/client";
+import { CRM_INPUT_CLASS, CrmCreateModal } from "../components/CrmCreateModal";
 import { DataTable, type DataTableColumn } from "../components/DataTable";
 import { FilterBar } from "../components/FilterBar";
 import { MutationNotice } from "../components/MutationNotice";
@@ -24,6 +25,32 @@ export function TasksPage() {
   const [search, setSearch] = useState("");
   const [scope, setScope] = useState<TaskScope>("all");
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [newDueAt, setNewDueAt] = useState("");
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  const handleCreateTask = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const title = newTitle.trim();
+    if (!title) { setCreateError("Task title is required."); return; }
+    setCreateBusy(true);
+    setCreateError(null);
+    try {
+      await crmClient.create("tasks", {
+        title,
+        due_at: newDueAt ? new Date(newDueAt).toISOString() : null,
+      });
+      setNewTitle(""); setNewDueAt("");
+      setCreateOpen(false);
+      list.refresh();
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : "Could not create task.");
+    } finally {
+      setCreateBusy(false);
+    }
+  };
 
   const toggle = useCrmMutation<TaskDto, TaskDto>({
     mutationFn: (task) => crmClient.update("tasks", task.id, { done: task.done === 1 ? 0 : 1 }),
@@ -128,9 +155,8 @@ export function TasksPage() {
         actions={
           <button
             type="button"
-            className="ui-button ui-button-sm"
-            disabled
-            title="Not available yet: there is no create-task form."
+            className="ui-button ui-button-sm ui-button-primary"
+            onClick={() => { setCreateError(null); setCreateOpen(true); }}
           >
             <CheckSquare size={14} aria-hidden="true" />
             New task
@@ -177,6 +203,40 @@ export function TasksPage() {
         </div>
         <MutationNotice toast={toggle.toast} />
       </div>
+
+      <CrmCreateModal
+        open={createOpen}
+        title="New task"
+        description="Add a follow-up or to-do item to your CRM."
+        submitLabel="Create task"
+        busy={createBusy}
+        error={createError}
+        onClose={() => setCreateOpen(false)}
+        onSubmit={handleCreateTask}
+      >
+        <div>
+          <label htmlFor="crm-task-title" className="text-[12px] font-medium text-ink">Task title *</label>
+          <input
+            id="crm-task-title"
+            type="text"
+            required
+            value={newTitle}
+            onChange={(e) => setNewTitle(e.target.value)}
+            placeholder="Follow up with founder after demo"
+            className={CRM_INPUT_CLASS}
+          />
+        </div>
+        <div>
+          <label htmlFor="crm-task-due" className="text-[12px] font-medium text-ink">Due date (optional)</label>
+          <input
+            id="crm-task-due"
+            type="datetime-local"
+            value={newDueAt}
+            onChange={(e) => setNewDueAt(e.target.value)}
+            className={CRM_INPUT_CLASS}
+          />
+        </div>
+      </CrmCreateModal>
     </div>
   );
 }

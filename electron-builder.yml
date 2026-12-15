@@ -54,7 +54,11 @@ win:
   icon: build/icon.ico
 
 nsis:
-  oneClick: true
+  oneClick: false
   perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  deleteAppDataOnUninstall: false
   shortcutName: ORIN
   artifactName: ORIN-${version}-setup.${ext}

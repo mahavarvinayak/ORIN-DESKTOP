@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { Plus, Trash2, Upload, UserRound } from "lucide-react";
 
 import { crmClient } from "../api/client";
+import { CRM_INPUT_CLASS, CrmCreateModal } from "../components/CrmCreateModal";
 import { DataTable, type DataTableColumn } from "../components/DataTable";
 import { ExportCsvButton } from "../components/ExportCsvButton";
 import { FilterBar } from "../components/FilterBar";
@@ -28,6 +29,38 @@ export function PeoplePage() {
   const [statuses, setStatuses] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newFullName, setNewFullName] = useState("");
+  const [newTitle, setNewTitle] = useState("");
+  const [newEmail, setNewEmail] = useState("");
+  const [newLinkedin, setNewLinkedin] = useState("");
+  const [newCompanyId, setNewCompanyId] = useState("");
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  const handleCreatePerson = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const full_name = newFullName.trim();
+    if (!full_name) { setCreateError("Full name is required."); return; }
+    setCreateBusy(true);
+    setCreateError(null);
+    try {
+      await crmClient.create("people", {
+        full_name,
+        title: newTitle.trim(),
+        email: newEmail.trim(),
+        linkedin_url: newLinkedin.trim(),
+        company_id: newCompanyId || null,
+      });
+      setNewFullName(""); setNewTitle(""); setNewEmail(""); setNewLinkedin(""); setNewCompanyId("");
+      setCreateOpen(false);
+      list.refresh();
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : "Could not create person.");
+    } finally {
+      setCreateBusy(false);
+    }
+  };
 
   const companyById = useMemo(
     () => new Map(companies.map((company) => [company.id, company])),
@@ -152,9 +185,8 @@ export function PeoplePage() {
             </button>
             <button
               type="button"
-              className="ui-button ui-button-sm"
-              disabled
-              title="Not available yet: there is no create-person form."
+              className="ui-button ui-button-sm ui-button-primary"
+              onClick={() => { setCreateError(null); setCreateOpen(true); }}
             >
               <Plus size={14} aria-hidden="true" />
               New person
@@ -230,6 +262,81 @@ export function PeoplePage() {
             companyList.refresh();
           }}
         />
+
+        <CrmCreateModal
+          open={createOpen}
+          title="New person"
+          description="Add a contact or decision-maker to your ORIN CRM."
+          submitLabel="Create person"
+          busy={createBusy}
+          error={createError}
+          onClose={() => setCreateOpen(false)}
+          onSubmit={handleCreatePerson}
+        >
+          <div>
+            <label htmlFor="crm-person-name" className="text-[12px] font-medium text-ink">Full name *</label>
+            <input
+              id="crm-person-name"
+              type="text"
+              required
+              value={newFullName}
+              onChange={(e) => setNewFullName(e.target.value)}
+              placeholder="Aarav Sharma"
+              className={CRM_INPUT_CLASS}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="crm-person-title" className="text-[12px] font-medium text-ink">Role / Title</label>
+              <input
+                id="crm-person-title"
+                type="text"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                placeholder="VP of Growth"
+                className={CRM_INPUT_CLASS}
+              />
+            </div>
+            <div>
+              <label htmlFor="crm-person-email" className="text-[12px] font-medium text-ink">Email</label>
+              <input
+                id="crm-person-email"
+                type="email"
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                placeholder="aarav@acme.io"
+                className={CRM_INPUT_CLASS}
+              />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="crm-person-linkedin" className="text-[12px] font-medium text-ink">LinkedIn URL</label>
+            <input
+              id="crm-person-linkedin"
+              type="url"
+              value={newLinkedin}
+              onChange={(e) => setNewLinkedin(e.target.value)}
+              placeholder="https://linkedin.com/in/aarav"
+              className={CRM_INPUT_CLASS}
+            />
+          </div>
+          {companies.length > 0 ? (
+            <div>
+              <label htmlFor="crm-person-company" className="text-[12px] font-medium text-ink">Company</label>
+              <select
+                id="crm-person-company"
+                value={newCompanyId}
+                onChange={(e) => setNewCompanyId(e.target.value)}
+                className={CRM_INPUT_CLASS}
+              >
+                <option value="">None</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+        </CrmCreateModal>
       </div>
     </div>
   );

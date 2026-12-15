@@ -313,9 +313,8 @@ function createHostLifecycle(
       .list()
       .filter((entry) => store.isEnabled(entry.layer.manifest.id))
       .map((entry): LoadedLayer => entry.layer);
-    running = base
-      .install(layers)
-      .then(() => provisionPinnedStack(layers))
+    running = provisionPinnedStack(layers)
+      .then(() => base.install(layers))
       .then(() => undefined)
       .finally(() => {
         running = null;

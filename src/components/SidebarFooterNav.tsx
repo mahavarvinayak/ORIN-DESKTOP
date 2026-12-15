@@ -1,4 +1,4 @@
-import { AppWindow, FolderTree, Globe, LayoutDashboard, Puzzle, Rocket, Sparkles, UsersRound, Zap } from "lucide-react";
+import { AppWindow, Globe, LayoutDashboard, Puzzle } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
 
 import { useAppTriggers } from "@/lib/app-triggers";
@@ -124,7 +124,7 @@ export function SidebarFooterNav({
   collapsed?: boolean;
   onToggleCollapsed?: () => void;
 }) {
-  const { activeView, pluginsOpen, hasTeam, webPanelId } = useStoreSelector((state) => ({ activeView: state.activeView, pluginsOpen: state.pluginsOpen, hasTeam: Boolean(state.config?.team), webPanelId: state.webPanelId }), sameFields);
+  const { activeView, pluginsOpen, webPanelId } = useStoreSelector((state) => ({ activeView: state.activeView, pluginsOpen: state.pluginsOpen, webPanelId: state.webPanelId }), sameFields);
   const dispatch = useStoreDispatch();
   const advanced = useAdvancedMode();
   const webPanels = useWebPanels();
@@ -134,17 +134,6 @@ export function SidebarFooterNav({
   // 16 in rows, toolbars and 36px buttons; the avatars-only column's 46px buttons keep 20.
   const iconSize = iconsOnly && !rail ? 20 : 16;
   const tone = (active: boolean) => (active ? "text-accent" : "text-ink-secondary");
-  const automationsNeedYou = useAutomationsNeedYou();
-  const automationsRow = <NavRow
-    id="automations"
-    label={t("sidebar.nav.automations")}
-    tourId="nav-automations"
-    iconsOnly={iconsOnly || toolbar}
-    active={activeView === "routines"}
-    attention={automationsNeedYou}
-    icon={(active) => <Zap size={iconSize} className={tone(active)} />}
-    onClick={() => dispatch({ type: "showRoutines", view: "list" })}
-  />;
   if (!advanced && !iconsOnly) return null;
   const appsRow = iconsOnly && <NavRow
     id="apps"
@@ -167,45 +156,7 @@ export function SidebarFooterNav({
         icon={(active) => <LayoutDashboard size={iconSize} className={tone(active)} />}
         onClick={openDashboard}
       />
-      {automationsRow}
-      <NavRow
-        id="skills"
-        label={t("sidebar.nav.skills")}
-        iconsOnly={iconsOnly || toolbar}
-        active={activeView === "skills"}
-        icon={(active) => <Sparkles size={iconSize} className={tone(active)} />}
-        onClick={() => dispatch({ type: "showSkills" })}
-      />
       {appsRow}
-      {(advanced || iconsOnly) && (
-        <NavRow
-          id="team-map"
-          label={t("sidebar.nav.teamMap")}
-          tourId="team-tools"
-          iconsOnly={iconsOnly || toolbar}
-          active={activeView === "team-map"}
-          icon={(active) => <UsersRound size={iconSize} className={tone(active)} />}
-          onClick={() => dispatch({ type: "showTeamMap" })}
-        />
-      )}
-      <NavRow
-        id="published-apps"
-        label={t("sidebar.nav.publishedApps")}
-        iconsOnly={iconsOnly || toolbar}
-        active={activeView === "published-apps"}
-        icon={(active) => <Rocket size={iconSize} className={tone(active)} />}
-        onClick={() => dispatch({ type: "showPublishedApps" })}
-      />
-      {hasTeam && (
-        <NavRow
-          id="team-files"
-          label={t("sidebar.nav.teamFiles")}
-          iconsOnly={iconsOnly || toolbar}
-          active={activeView === "team-files"}
-          icon={(active) => <FolderTree size={iconSize} className={tone(active)} />}
-          onClick={() => dispatch({ type: "showTeamFiles" })}
-        />
-      )}
       {advanced && webPanels.map((panel) => (
         <NavRow
           key={panel.id}
@@ -229,7 +180,7 @@ export function SidebarFooterNav({
       <SidebarSectionHeader
         name={t("sidebar.tools")}
         collapsed={collapsed}
-        alert={collapsed && automationsNeedYou}
+        alert={false}
         onToggle={onToggleCollapsed}
         reorderable={false}
         dragging={false}

@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, RefreshCw } from "lucide-react";
+import { Check, KeyRound, Plus, RefreshCw } from "lucide-react";
 import { InstanceProviderMark } from "@/components/ProviderIcons";
 import { cn } from "@/lib/cn";
 import { serverFetch } from "@/lib/relay-server";
 import { installCommandFor, type EngineInstall } from "@/state/engine-install";
-import { PRIMARY_BUTTON, QUIET_BUTTON, Spinner, StepActions, StepHeading } from "./step-ui";
+import { FIELD_CLASS, PRIMARY_BUTTON, QUIET_BUTTON, Spinner, StepActions, StepHeading } from "./step-ui";
+
+const API_KEY_PRESETS = [
+  { id: "openai", label: "OpenAI", url: "https://api.openai.com/v1", defaultModel: "gpt-4o", placeholder: "sk-..." },
+  { id: "openrouter", label: "OpenRouter", url: "https://openrouter.ai/api/v1", defaultModel: "anthropic/claude-sonnet-4", placeholder: "sk-or-v1-..." },
+  { id: "gemini", label: "Google Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai", defaultModel: "gemini-2.5-pro", placeholder: "AIza..." },
+  { id: "groq", label: "Groq", url: "https://api.groq.com/openai/v1", defaultModel: "llama-3.3-70b-versatile", placeholder: "gsk_..." },
+  { id: "deepseek", label: "DeepSeek", url: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat", placeholder: "sk-..." },
+  { id: "custom", label: "Custom OpenAI-Compatible", url: "", defaultModel: "", placeholder: "sk-..." },
+] as const;
 
 export const AGENT_PROVIDERS = [
   { id: "claude", name: "Claude", maker: "Anthropic" },
@@ -161,6 +170,15 @@ export function AgentStep({ provider, instanceId = null, onSelect, onNext, onSki
   const [list, setList] = useState<ListState>({ kind: "loading" });
   const [test, setTest] = useState<TestState>({ kind: "idle" });
   const [connectOpen, setConnectOpen] = useState(false);
+  const [apiPanelOpen, setApiPanelOpen] = useState(false);
+  const [apiPresetId, setApiPresetId] = useState<(typeof API_KEY_PRESETS)[number]["id"]>("openai");
+  const [apiName, setApiName] = useState("OpenAI");
+  const [apiUrl, setApiUrl] = useState("https://api.openai.com/v1");
+  const [apiKey, setApiKey] = useState("");
+  const [apiModel, setApiModel] = useState("gpt-4o");
+  const [apiBusy, setApiBusy] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [apiSuccess, setApiSuccess] = useState<string | null>(null);
   const listRequest = useRef(0);
   const testRequest = useRef(0);
 
@@ -248,6 +266,59 @@ export function AgentStep({ provider, instanceId = null, onSelect, onNext, onSki
     }
   };
 
+  const selectPreset = (presetId: (typeof API_KEY_PRESETS)[number]["id"]) => {
+    setApiPresetId(presetId);
+    const preset = API_KEY_PRESETS.find((p) => p.id === presetId);
+    if (preset) {
+      setApiName(preset.id === "custom" ? "Custom API" : preset.label);
+      setApiUrl(preset.url);
+      setApiModel(preset.defaultModel);
+    }
+    setApiError(null);
+  };
+
+  const connectApiKey = async () => {
+    const trimmedName = apiName.trim();
+    const trimmedUrl = apiUrl.trim();
+    const trimmedKey = apiKey.trim();
+    if (!trimmedName || !trimmedUrl || !trimmedKey) {
+      setApiError("Enter provider name, base URL, and API key.");
+      return;
+    }
+    setApiBusy(true);
+    setApiError(null);
+    setApiSuccess(null);
+    try {
+      const response = await serverFetch("/api/instances/openai-compat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          displayName: trimmedName,
+          url: trimmedUrl,
+          key: trimmedKey,
+          ...(apiModel.trim() ? { models: [apiModel.trim()] } : {}),
+        }),
+      });
+      const body: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        setApiError(messageOf(body) ?? `Could not add API key (${response.status}).`);
+        return;
+      }
+      const newId = isRecord(body) && typeof body.instanceId === "string" ? body.instanceId : null;
+      setApiKey("");
+      setApiSuccess(`Connected ${trimmedName}!`);
+      setApiPanelOpen(false);
+      await load();
+      if (newId) {
+        onSelect({ instanceId: newId, provider: "other", name: trimmedName });
+      }
+    } catch {
+      setApiError("Couldn't reach the server. Check your connection and try again.");
+    } finally {
+      setApiBusy(false);
+    }
+  };
+
   const connectCommand = selected
     ? agentGroup(selected) === "missing"
       ? installCommandFor(selected.install)
@@ -267,8 +338,120 @@ export function AgentStep({ provider, instanceId = null, onSelect, onNext, onSki
         body="Pick the AI that will run your work. You can add more later in Settings."
       />
 
+      {/* Quick Connect via API Key (Zero CLI required) */}
+      <div className="mt-5 rounded-xl border border-hairline bg-card p-3.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-hairline bg-panel text-accent">
+              <KeyRound size={15} aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-[13px] font-semibold text-ink">Connect with an API Key</p>
+              <p className="text-[11px] text-ink-tertiary">OpenAI, OpenRouter, Gemini, Groq, DeepSeek, or any custom endpoint — no CLI needed.</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => { setApiPanelOpen((v) => !v); setApiError(null); }}
+            className={QUIET_BUTTON}
+          >
+            <Plus size={14} aria-hidden="true" />
+            {apiPanelOpen ? "Close" : "Add API Key"}
+          </button>
+        </div>
+
+        {apiSuccess ? (
+          <p role="status" className="mt-2.5 text-[12px] text-success">{apiSuccess}</p>
+        ) : null}
+
+        {apiPanelOpen ? (
+          <div className="mt-3.5 space-y-3 border-t border-hairline pt-3.5">
+            <div className="flex flex-wrap gap-1.5">
+              {API_KEY_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => selectPreset(preset.id)}
+                  className={cn(
+                    "rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors",
+                    apiPresetId === preset.id
+                      ? "border-accent bg-accent/15 text-ink"
+                      : "border-hairline bg-panel text-ink-secondary hover:text-ink",
+                  )}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <label htmlFor="orin-api-name" className="text-[12px] font-medium text-ink">Display Name</label>
+                <input
+                  id="orin-api-name"
+                  type="text"
+                  value={apiName}
+                  onChange={(e) => setApiName(e.target.value)}
+                  placeholder="OpenAI"
+                  className={FIELD_CLASS}
+                />
+              </div>
+              <div>
+                <label htmlFor="orin-api-model" className="text-[12px] font-medium text-ink">Default Model (optional)</label>
+                <input
+                  id="orin-api-model"
+                  type="text"
+                  value={apiModel}
+                  onChange={(e) => setApiModel(e.target.value)}
+                  placeholder="gpt-4o"
+                  className={FIELD_CLASS}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="orin-api-url" className="text-[12px] font-medium text-ink">Base URL</label>
+              <input
+                id="orin-api-url"
+                type="url"
+                value={apiUrl}
+                onChange={(e) => setApiUrl(e.target.value)}
+                placeholder="https://api.openai.com/v1"
+                className={FIELD_CLASS}
+              />
+            </div>
+
+            <div>
+              <label htmlFor="orin-api-key" className="text-[12px] font-medium text-ink">API Key</label>
+              <input
+                id="orin-api-key"
+                type="password"
+                value={apiKey}
+                autoComplete="off"
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder={API_KEY_PRESETS.find((p) => p.id === apiPresetId)?.placeholder ?? "sk-..."}
+                className={FIELD_CLASS}
+              />
+            </div>
+
+            {apiError ? <p role="alert" className="text-[12px] text-danger">{apiError}</p> : null}
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={apiBusy || !apiKey.trim() || !apiUrl.trim()}
+                onClick={() => void connectApiKey()}
+                className={PRIMARY_BUTTON}
+              >
+                {apiBusy ? <><Spinner />Connecting…</> : "Save & Select API"}
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+
       <div className="mt-5 flex items-center justify-between gap-3">
-        <p className="text-[12px] leading-4 text-ink-tertiary">AIs on this computer</p>
+        <p className="text-[12px] leading-4 text-ink-tertiary">Detected CLIs & local engines on this computer</p>
         <button
           type="button"
           onClick={() => void load()}
