@@ -2,7 +2,7 @@
 
 import { createEmptyIcpProfile, parseIcpProfile, type IcpProfile } from "./icp-types";
 
-export const ONBOARDING_STEPS = ["welcome", "license", "icp", "agent", "linkedin", "email", "summary"] as const;
+export const ONBOARDING_STEPS = ["license", "installer", "welcome", "icp", "agent", "linkedin", "email", "summary"] as const;
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number];
 
 export type StepOutcome = "todo" | "done" | "skipped" | "error";
@@ -43,8 +43,8 @@ export const STEP_FIELD: Partial<Record<OnboardingStep, DraftField>> = {
 
 export function createInitialDraft(): OnboardingDraft {
   return {
-    step: "welcome",
-    outcomes: { welcome: "todo", license: "todo", icp: "todo", agent: "todo", linkedin: "todo", email: "todo", summary: "todo" },
+    step: "license",
+    outcomes: { license: "todo", installer: "todo", welcome: "todo", icp: "todo", agent: "todo", linkedin: "todo", email: "todo", summary: "todo" },
     answers: {},
     icp: createEmptyIcpProfile(),
   };
@@ -56,7 +56,7 @@ export function stepIndex(step: OnboardingStep): number {
 
 /** The first step has nowhere to go back to; the summary has nothing left to skip. */
 export function canGoBack(draft: OnboardingDraft): boolean {
-  return draft.step !== "welcome";
+  return draft.step !== "license";
 }
 
 export function canSkip(draft: OnboardingDraft): boolean {
@@ -85,7 +85,16 @@ export function draftReducer(draft: OnboardingDraft, action: OnboardingAction): 
       return { ...draft, step: previous, error: undefined };
     }
     case "skip":
-      return canSkip(draft) ? advance(draft, "skipped") : draft;
+      if (!canSkip(draft)) return draft;
+      if (draft.step === "license") {
+        return {
+          ...draft,
+          step: "welcome",
+          outcomes: { ...draft.outcomes, license: "skipped", installer: "skipped" },
+          error: undefined,
+        };
+      }
+      return advance(draft, "skipped");
     case "skipAll": {
       const outcomes = { ...draft.outcomes };
       for (const step of ONBOARDING_STEPS) {

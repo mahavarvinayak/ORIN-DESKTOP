@@ -44,11 +44,16 @@ export interface ClockHighWaterRead {
   tampered: boolean;
 }
 
-/** ORIN Ed25519 public verification key. The matching private key is the issuer's and is never in this repository. */
-const DEFAULT_PUBLIC_KEY = "MCowBQYDK2VwAyEAOcde/7HGqyzXJS+3IcgsvIAvDlR96W770RaA9/jsE+Y=";
+/**
+ * Build-time injected Ed25519 SPKI public key (set by scripts/bundle-server.mjs from
+ * ORIN_LICENSE_PUBLIC_KEY or ../orin-issuer-public.b64). Never hardcoded in source.
+ */
+declare const __ORIN_BUILD_PUBLIC_KEY__: string | undefined;
 
 export function orinPublicKey(env: NodeJS.ProcessEnv = process.env): KeyObject | null {
-  const raw = env.ORIN_LICENSE_PUBLIC_KEY?.trim() || DEFAULT_PUBLIC_KEY;
+  const buildKey = typeof __ORIN_BUILD_PUBLIC_KEY__ === "string" ? __ORIN_BUILD_PUBLIC_KEY__.trim() : "";
+  const raw = env.ORIN_LICENSE_PUBLIC_KEY?.trim() || buildKey;
+  if (!raw) return null;
   try {
     return raw.includes("BEGIN PUBLIC KEY")
       ? createPublicKey(raw)

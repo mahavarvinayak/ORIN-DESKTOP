@@ -159,7 +159,7 @@ export function LicenseStep({ licenseKey, onChange, onNext, onSkip, onBack }: Li
       <StepActions>
         {onBack ? <button type="button" className={QUIET_BUTTON} onClick={onBack} disabled={checking}>Back</button> : null}
         {settled ? (
-          <button type="button" className={PRIMARY_BUTTON} onClick={onNext}>Continue</button>
+          <button type="button" className={PRIMARY_BUTTON} onClick={onNext}>Install ORIN Engine</button>
         ) : (
           <button
             type="button"

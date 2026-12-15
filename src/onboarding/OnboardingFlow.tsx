@@ -10,13 +10,14 @@ import { WelcomeStep } from "./WelcomeStep";
 import { AGENT_PROVIDERS, AgentStep, type AgentProviderId } from "./steps/AgentStep";
 import { EmailStep, type EmailMode } from "./steps/EmailStep";
 import { IcpStep } from "./steps/IcpStep";
+import { InstallerStep } from "./steps/InstallerStep";
 import { LicenseStep } from "./steps/LicenseStep";
 import { LinkedInStep } from "./steps/LinkedInStep";
 import { SummaryStep, type SummaryDestination } from "./steps/SummaryStep";
 
 function railStepFor(step: OnboardingStep): RailStepId {
   if (step === "summary") return "done";
-  if (step === "welcome") return "license";
+  if (step === "welcome" || step === "installer") return "license";
   return step;
 }
 
@@ -86,9 +87,10 @@ function StepBody({ draft, dispatch, onFinish, onNavigate }: {
           onChange={(key) => dispatch({ type: "answer", field: "license.key", value: key })}
           onNext={next}
           onSkip={skip}
-          onBack={back}
         />
       );
+    case "installer":
+      return null;
     case "agent":
       return (
         <AgentStep
@@ -191,7 +193,12 @@ export function OnboardingFlow({ initialDraft, storage, onFinish, onNavigate, cl
 
   return (
     <div ref={shell} className={cn("flex min-h-full w-full bg-app text-ink", className)} data-onboarding-step={draft.step}>
-      {draft.step === "welcome" ? (
+      {draft.step === "installer" ? (
+        <InstallerStep
+          onComplete={() => dispatch({ type: "next" })}
+          onContinueInBackground={() => dispatch({ type: "next" })}
+        />
+      ) : draft.step === "welcome" ? (
         <div className="flex min-h-full w-full items-center justify-center px-4 py-10 sm:px-6 sm:py-16">
           <div className="w-full max-w-[560px]">
             <WelcomeStep
@@ -210,7 +217,9 @@ export function OnboardingFlow({ initialDraft, storage, onFinish, onNavigate, cl
           <main className="flex min-h-full min-w-0 flex-1 items-start justify-center px-4 py-10 sm:px-6 sm:py-16">
             <div className="w-full min-w-0 max-w-[560px] outline-none">
               {draft.step === "summary" ? null : (
-                <p className="mb-1 text-[12px] leading-4 text-ink-tertiary">Step {stepIndex(draft.step)} of {RAIL_STEPS.length}</p>
+                <p className="mb-1 text-[12px] leading-4 text-ink-tertiary">
+                  Step {draft.step === "license" ? 1 : Math.max(1, stepIndex(draft.step) - 1)} of {RAIL_STEPS.length}
+                </p>
               )}
               {draft.error ? <p role="alert" className="mb-3 text-[13px] leading-[18px] text-danger">{draft.error}</p> : null}
               <StepBody draft={draft} dispatch={dispatch} onFinish={onFinish} onNavigate={onNavigate ?? navigate} />

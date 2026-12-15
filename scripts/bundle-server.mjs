@@ -51,6 +51,18 @@ const ENTRY_POINTS = CANDIDATE_ENTRIES
   .map((entry) => join(server, entry))
   .filter((full) => existsSync(full));
 
+function resolveBuildPublicKey() {
+  const fromEnv = process.env.ORIN_LICENSE_PUBLIC_KEY?.trim();
+  if (fromEnv) return fromEnv;
+  const externalKeyFile = join(root, "..", "orin-issuer-public.b64");
+  if (existsSync(externalKeyFile)) {
+    return readFileSync(externalKeyFile, "utf8").trim();
+  }
+  return "";
+}
+
+const buildPublicKey = resolveBuildPublicKey();
+
 await build({
   entryPoints: ENTRY_POINTS,
   bundle: true,
@@ -64,6 +76,9 @@ await build({
   ...MINIFY_OPTIONS,
   allowOverwrite: true,
   logLevel: "info",
+  define: {
+    __ORIN_BUILD_PUBLIC_KEY__: JSON.stringify(buildPublicKey),
+  },
   plugins: [yamlEsmPlugin, serverLocalePlugin],
   banner: NODE_REQUIRE,
 });

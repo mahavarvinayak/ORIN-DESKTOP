@@ -45,18 +45,24 @@ function spkiDerToBase64(pubKeyObj) {
 
 function loadPublicKey(pubArg) {
   if (!pubArg) {
-    const licenseFile = path.resolve(process.cwd(), "server/orin-license.ts");
-    if (fs.existsSync(licenseFile)) {
-      const text = fs.readFileSync(licenseFile, "utf8");
-      const m = text.match(/DEFAULT_PUBLIC_KEY\s*=\s*"([^"]+)"/);
-      if (m) {
-        return crypto.createPublicKey({ key: Buffer.from(m[1], "base64"), format: "der", type: "spki" });
-      }
+    const envPub = process.env.ORIN_LICENSE_PUBLIC_KEY?.trim();
+    if (envPub) {
+      return envPub.includes("BEGIN PUBLIC KEY")
+        ? crypto.createPublicKey(envPub)
+        : crypto.createPublicKey({ key: Buffer.from(envPub, "base64"), format: "der", type: "spki" });
     }
-    throw new Error("Missing --pub <base64_spki_or_pem> and could not read server/orin-license.ts");
+    const externalPubFile = path.resolve(process.cwd(), "..", "orin-issuer-public.b64");
+    if (fs.existsSync(externalPubFile)) {
+      const b64 = fs.readFileSync(externalPubFile, "utf8").trim();
+      if (b64) return crypto.createPublicKey({ key: Buffer.from(b64, "base64"), format: "der", type: "spki" });
+    }
+    throw new Error("Missing --pub <base64_spki_or_pem>, ORIN_LICENSE_PUBLIC_KEY, or ../orin-issuer-public.b64");
   }
   if (fs.existsSync(pubArg)) {
-    return crypto.createPublicKey(fs.readFileSync(pubArg, "utf8"));
+    const text = fs.readFileSync(pubArg, "utf8").trim();
+    return text.includes("BEGIN PUBLIC KEY")
+      ? crypto.createPublicKey(text)
+      : crypto.createPublicKey({ key: Buffer.from(text, "base64"), format: "der", type: "spki" });
   }
   return crypto.createPublicKey({ key: Buffer.from(pubArg, "base64"), format: "der", type: "spki" });
 }
