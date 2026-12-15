@@ -8,4 +8,4 @@ compatibility_flags = ["nodejs_compat"]
 # Then paste the returned id below.
 [[kv_namespaces]]
 binding = "ORIN_LICENSES"
-id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+id = "5736da083ffb4c5fa3ee3e1890829890"
