@@ -1,0 +1,142 @@
+import { ArrowLeft, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef } from "react";
+
+import { groupDisplayName } from "@/lib/group-name";
+import { t } from "@/lib/i18n";
+import { currentTaskBot } from "@/state/store";
+import { sameFields, useStoreDispatch, useStoreSelector } from "@/state/store-select";
+import { ChatView } from "./ChatView";
+import { GroupView } from "./GroupView";
+
+export function ForkPanel({ full = false }: { full?: boolean }) {
+  const dispatch = useStoreDispatch();
+  const { panel, bot, group } = useStoreSelector((state) => {
+    const forkPanel = state.forkPanel;
+    if (!forkPanel) {
+      return { panel: null, bot: undefined, group: undefined };
+    }
+    const panelBot =
+      forkPanel.kind === "bot"
+        ? state.bots.find((candidate) => candidate.id === forkPanel.ownerId)
+        : undefined;
+    const panelGroup =
+      forkPanel.kind === "group"
+        ? state.groups.find((candidate) => candidate.id === forkPanel.ownerId)
+        : undefined;
+    return { panel: forkPanel, bot: panelBot, group: panelGroup };
+  }, sameFields);
+
+  const asideRef = useRef<HTMLElement>(null);
+  const focusedLoad = useRef<string | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    const aside = asideRef.current;
+    if (!panel?.focusComposer || !aside) return;
+    if (focusedLoad.current === panel.loadId && document.activeElement !== aside) return;
+    focusedLoad.current = panel.loadId;
+    (aside.querySelector<HTMLTextAreaElement>('[data-tour="composer"] textarea:not([disabled])') ?? aside).focus();
+  }, [panel?.focusComposer, panel?.loadId, panel?.loading]);
+
+  useEffect(() => {
+    focusedLoad.current = undefined;
+  }, [panel?.threadId]);
+
+  if (!panel) return null;
+  const botTask = bot?.tasks?.find((candidate) => candidate.threadId === panel.threadId);
+  const groupTask = group?.tasks?.find((candidate) => candidate.threadId === panel.threadId);
+  const task = botTask ?? groupTask;
+  const openedBot =
+    bot && botTask
+      ? {
+          ...currentTaskBot(bot, panel.threadId),
+          messages: panel.messages,
+          activeLeafId: panel.activeLeafId,
+          hasMore: false,
+        }
+      : null;
+  const openedGroup =
+    group && groupTask
+      ? {
+          ...group,
+          threadId: panel.threadId,
+          messages: panel.messages,
+          hasMore: false,
+          working: groupTask.working ?? false,
+          busyBotId: groupTask.busyBotId ?? null,
+          pinnedCwd: groupTask.pinnedCwd,
+          pinnedMessageId: groupTask.pinnedMessageId,
+        }
+      : null;
+
+  const close = () => dispatch({ type: "closeForkPanel" });
+
+  return (
+    <aside
+      ref={asideRef}
+      tabIndex={panel.focusComposer ? -1 : undefined}
+      aria-label={t("chat.forkPanel")}
+      data-thread-panel={panel.threadId}
+      className={
+        full
+          ? "relative flex h-full min-w-0 flex-1 flex-col bg-app"
+          : "relative flex h-full w-[min(48vw,640px)] min-w-[360px] flex-col border-s border-hairline bg-app"
+      }
+    >
+      <div className="flex items-center justify-between border-b border-hairline px-4 py-2 text-sm font-medium text-ink">
+        <div className="flex min-w-0 items-center gap-2">
+          {full && (
+            <button
+              type="button"
+              onClick={close}
+              className="rounded p-1 text-ink-secondary hover:bg-raised hover:text-ink"
+              aria-label={t("chat.closeForkPanel")}
+            >
+              <ArrowLeft size={15} />
+            </button>
+          )}
+          <span className="truncate">
+            {task?.title ?? (group ? groupDisplayName(group) : bot?.name) ?? t("chat.forkPanel")}
+          </span>
+        </div>
+        <button
+          type="button"
+          aria-label={t("chat.closeForkPanel")}
+          className="rounded p-1 text-ink-secondary hover:bg-raised hover:text-ink"
+          onClick={close}
+        >
+          <X size={16} />
+        </button>
+      </div>
+      <div className="min-h-0 flex-1">
+        {panel.loading ? (
+          <p className="p-4 text-sm text-ink-secondary">{t("chat.loadingFork")}</p>
+        ) : panel.loadFailed ? (
+          <div className="flex items-center gap-3 p-4 text-sm text-ink-secondary">
+            <span>{t("chat.forkUnavailable")}</span>
+            <button
+              type="button"
+              className="rounded px-2 py-1 text-ink hover:bg-raised"
+              onClick={() =>
+                dispatch({
+                  type: "openForkPanel",
+                  kind: panel.kind,
+                  ownerId: panel.ownerId,
+                  threadId: panel.threadId,
+                  focusComposer: panel.focusComposer,
+                })
+              }
+            >
+              {t("chat.retry")}
+            </button>
+          </div>
+        ) : openedBot ? (
+          <ChatView key={panel.threadId} bot={openedBot} inForkPanel />
+        ) : openedGroup ? (
+          <GroupView key={panel.threadId} group={openedGroup} inForkPanel />
+        ) : (
+          <p className="p-4 text-sm text-ink-secondary">{t("chat.forkUnavailable")}</p>
+        )}
+      </div>
+    </aside>
+  );
+}

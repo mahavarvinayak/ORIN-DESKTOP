@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "imap-tools",
+  "name": "IMAP Tools",
+  "version": "1.17.2",
+  "kind": "engine",
+  "source": {
+    "repo": "ikvk/imap_tools",
+    "url": "https://github.com/ikvk/imap_tools",
+    "license": "Apache-2.0"
+  },
+  "runtime": {
+    "type": "python",
+    "version": "3.13",
+    "isolation": "venv",
+    "venv": "core313"
+  },
+  "engines": [
+    {
+      "id": "imap-tools",
+      "executable": "python",
+      "install": "uv pip install imap-tools==1.17.2",
+      "health": "python -c \"import imap_tools\"",
+      "platforms": ["win32", "darwin"]
+    }
+  ],
+  "tools": [],
+  "skills": [],
+  "permissions": {
+    "network": [],
+    "filesystem": ["read:workspace", "write:~/.orin/data/engines/imap-tools"],
+    "secrets": []
+  },
+  "ui": {
+    "category": "Mail"
+  }
+}

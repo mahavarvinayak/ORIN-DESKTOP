@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "theharvester",
+  "name": "theHarvester OSINT",
+  "version": "4.11.1",
+  "kind": "engine",
+  "source": {
+    "repo": "laramies/theHarvester",
+    "url": "https://github.com/laramies/theHarvester",
+    "license": "GPL-2.0"
+  },
+  "runtime": {
+    "type": "python",
+    "version": "3.13",
+    "isolation": "subprocess",
+    "venv": "harvester"
+  },
+  "engines": [
+    {
+      "id": "theharvester",
+      "executable": "python",
+      "install": "uv pip install \"https://github.com/laramies/theHarvester/archive/refs/tags/4.11.1.tar.gz#sha256=73a931f6e346972939203a82ae38fed24570b3137bfce5d1ae5517e8284df6df\"",
+      "health": "theHarvester --help",
+      "platforms": ["win32", "darwin"]
+    }
+  ],
+  "tools": [],
+  "skills": [],
+  "permissions": {
+    "network": [],
+    "filesystem": ["read:workspace", "write:~/.orin/data/engines/theharvester"],
+    "secrets": []
+  },
+  "ui": {
+    "category": "OSINT"
+  }
+}

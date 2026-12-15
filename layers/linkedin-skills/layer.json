@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "linkedin-skills",
+  "name": "LinkedIn Skills",
+  "version": "1.0.0",
+  "kind": "skill-pack",
+  "source": {
+    "repo": "sergebulaev/linkedin-skills",
+    "url": "https://github.com/sergebulaev/linkedin-skills",
+    "license": "MIT"
+  },
+  "runtime": {
+    "type": "none",
+    "version": "1",
+    "isolation": "none"
+  },
+  "engines": [],
+  "tools": [],
+  "skills": [
+    "skills/linkedin-comment-drafter-2.md",
+    "skills/linkedin-comment-drafter.md",
+    "skills/linkedin-content-planner-2.md",
+    "skills/linkedin-content-planner.md",
+    "skills/linkedin-employee-advocacy-2.md",
+    "skills/linkedin-employee-advocacy.md",
+    "skills/linkedin-engager-analytics-2.md",
+    "skills/linkedin-engager-analytics.md",
+    "skills/linkedin-hook-extractor-2.md",
+    "skills/linkedin-hook-extractor.md",
+    "skills/linkedin-humanizer-2.md",
+    "skills/linkedin-humanizer.md",
+    "skills/linkedin-interviewer-2.md",
+    "skills/linkedin-interviewer.md",
+    "skills/linkedin-marketing-2.md",
+    "skills/linkedin-marketing.md",
+    "skills/linkedin-post-writer-2.md",
+    "skills/linkedin-post-writer.md",
+    "skills/linkedin-profile-optimizer-2.md",
+    "skills/linkedin-profile-optimizer.md",
+    "skills/linkedin-reply-handler-2.md",
+    "skills/linkedin-reply-handler.md",
+    "skills/linkedin-repurposer-2.md",
+    "skills/linkedin-repurposer.md",
+    "skills/linkedin-thread-monitor-2.md",
+    "skills/linkedin-thread-monitor.md"
+  ],
+  "permissions": {
+    "network": [],
+    "filesystem": [
+      "read:workspace"
+    ],
+    "secrets": []
+  },
+  "ui": {
+    "category": "Skills"
+  }
+}

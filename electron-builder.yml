@@ -1,0 +1,60 @@
+appId: com.orin.desktop
+productName: ORIN
+artifactName: ORIN-${version}-${arch}.${ext}
+
+protocols:
+  - name: ORIN
+    schemes: [orin]
+
+publish: null
+electronVersion: "43.9.2"
+
+directories:
+  buildResources: build
+  output: release
+
+files:
+  - electron/**
+  - "!electron/**/*.test.*"
+  - "!**/node_modules/**"
+  - src/locales/en.json
+  - package.json
+
+asar: true
+
+extraResources:
+  - from: third_party/hpke-js/core-LICENSE.txt
+    to: licenses/hpke-core-LICENSE.txt
+  - from: third_party/hpke-js/common-LICENSE.txt
+    to: licenses/hpke-common-LICENSE.txt
+  - from: third_party/models-dev/LICENSE
+    to: licenses/models-dev-LICENSE.txt
+  - from: third_party/opencode/LICENSE
+    to: licenses/opencode-LICENSE.txt
+  - from: third_party/orca/LICENSE
+    to: licenses/orca-LICENSE.txt
+  - from: third_party/t3-code/LICENSE
+    to: licenses/t3-code-LICENSE.txt
+  - from: build/layers-public/NOTICE.md
+    to: licenses/layers-NOTICE.md
+  - from: dist
+    to: ui
+  - from: dist-server
+    to: server
+  - from: build/layers-public
+    to: layers
+    filter:
+      - "**/*"
+      - "!NOTICE.md"
+
+win:
+  target:
+    - target: nsis
+      arch: x64
+  icon: build/icon.ico
+
+nsis:
+  oneClick: true
+  perMachine: false
+  shortcutName: ORIN
+  artifactName: ORIN-${version}-setup.${ext}

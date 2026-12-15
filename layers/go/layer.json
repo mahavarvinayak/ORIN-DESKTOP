@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "go",
+  "name": "Go Toolchain",
+  "version": "go1.27.5",
+  "kind": "runtime",
+  "source": {
+    "repo": "golang/go",
+    "url": "https://go.dev",
+    "license": "BSD-3-Clause"
+  },
+  "runtime": {
+    "type": "binary",
+    "version": "go1.27.5",
+    "isolation": "binary"
+  },
+  "engines": [
+    {
+      "id": "go",
+      "executable": "go",
+      "install": "extract the pinned go1.27.5.windows-amd64.zip into ~/.orin/runtimes/go",
+      "health": "go version",
+      "platforms": ["win32"]
+    }
+  ],
+  "tools": [],
+  "skills": [],
+  "permissions": {
+    "network": ["go.dev", "proxy.golang.org", "sum.golang.org"],
+    "filesystem": ["write:~/.orin/runtimes/go"],
+    "secrets": []
+  },
+  "ui": {
+    "category": "Runtimes"
+  }
+}

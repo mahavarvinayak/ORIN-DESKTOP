@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "checkdmarc",
+  "name": "CheckDMARC",
+  "version": "6.0.4",
+  "kind": "engine",
+  "source": {
+    "repo": "domainaware/checkdmarc",
+    "url": "https://github.com/domainaware/checkdmarc",
+    "license": "Apache-2.0"
+  },
+  "runtime": {
+    "type": "python",
+    "version": "3.13",
+    "isolation": "venv",
+    "venv": "core313"
+  },
+  "engines": [
+    {
+      "id": "checkdmarc",
+      "executable": "python",
+      "install": "uv pip install checkdmarc==6.0.4",
+      "health": "python -c \"import checkdmarc\"",
+      "platforms": ["win32", "darwin"]
+    }
+  ],
+  "tools": [],
+  "skills": [],
+  "permissions": {
+    "network": [],
+    "filesystem": ["read:workspace", "write:~/.orin/data/engines/checkdmarc"],
+    "secrets": []
+  },
+  "ui": {
+    "category": "Deliverability"
+  }
+}

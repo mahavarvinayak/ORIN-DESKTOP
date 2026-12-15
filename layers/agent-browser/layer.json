@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "agent-browser",
+  "name": "Agent Browser",
+  "version": "0.36.0-omb.1",
+  "kind": "engine",
+  "source": {
+    "repo": "vercel-labs/agent-browser",
+    "url": "https://github.com/vercel-labs/agent-browser",
+    "license": "Apache-2.0"
+  },
+  "runtime": {
+    "type": "binary",
+    "version": "0.36.0-omb.1",
+    "isolation": "subprocess"
+  },
+  "engines": [
+    {
+      "id": "agent-browser",
+      "executable": "agent-browser.exe",
+      "install": "handled by server/layers/install-browser.ts (pinned release, sha256 verified)",
+      "health": "agent-browser --version",
+      "platforms": ["win32", "darwin"]
+    }
+  ],
+  "tools": [],
+  "skills": [],
+  "permissions": {
+    "network": [],
+    "filesystem": ["read:workspace", "write:~/.orin/data/engines/agent-browser"],
+    "secrets": []
+  },
+  "ui": {
+    "category": "Web"
+  }
+}

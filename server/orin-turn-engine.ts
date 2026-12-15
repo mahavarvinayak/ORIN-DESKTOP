@@ -1,0 +1,1136 @@
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { mkdirSync } from "node:fs";
+import { basename } from "node:path";
+
+import { approvalModeFor } from "../shared/approval-mode.ts";
+import { failedTurnTool } from "../shared/failed-turn.ts";
+import { isPersistentQuestionCard } from "../shared/ask-question.ts";
+import type { ResolvedSender } from "../shared/wire.ts";
+import { admit } from "./admission.ts";
+import { saveImage } from "./attachments.ts";
+import { autoVerdict, deliverFullAccessApproval, undeliveredApprovalTool } from "./auto-approve.ts";
+import { commandAllowlistCandidate, type CommandAllowlistStore } from "./command-allowlist.ts";
+import * as composio from "./composio.ts";
+import { DATA_DIR, builtInBrowserEnabled, customMcpServers, type AppConfig } from "./config.ts";
+import type { ModelSelection, ProviderInstance, RequestOutcome, RuntimeEvent, SendTurnInput } from "./contracts.ts";
+import type { Coordinator, HostTurnResult } from "./coordinator.ts";
+import { appendDecision } from "./decision-log.ts";
+import type { DirectSendInput, DirectSendReceipt } from "./direct-send.ts";
+import { createEmailHost, EMAIL_INTERNAL_MCP_PATH, type EmailHostDeps } from "./email/host.ts";
+import type { EmailService } from "./email/service.ts";
+import { EventBus } from "./harness/bus.ts";
+import { publicReplyEvent } from "./harness/public-reply.ts";
+import type { ProviderRegistry } from "./harness/registry.ts";
+import { harnessMcpTokenEnv } from "./harness-mcp-token.ts";
+import { createDispatchClaims } from "./host/dispatch-claims.ts";
+import { icpPromptBlock, readIcpProfile } from "./icp-context.ts";
+import { AGENTS_NODE_FLAG, SPAWNED_PROXIES } from "./proxy-paths.ts";
+import { redactSecretsInText } from "./redact.ts";
+import type { RequestAuth } from "./request-auth.ts";
+import { createInternalChiefTeamRoutes } from "./routes/internal-chief-team.ts";
+import { createInternalModelRoutes } from "./routes/internal-models.ts";
+import { dispatchRoutes, type RouteHandler } from "./routes/table.ts";
+import type { RoutineManager } from "./routines.ts";
+import { RuntimeCoordinator } from "./runtime-coordinator.ts";
+import { acceptedSendMatch, parseSendId, SendSequencer } from "./send-idempotency.ts";
+import type { SessionRegistry } from "./sessions.ts";
+import { drainSteeredMessages, queueSteeredMessage } from "./steer-queue.ts";
+import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
+import { botPersona, buildSystemPrompt, composioSystemPrompt } from "./system-prompt.ts";
+import { workspaceDir } from "./workspace.ts";
+
+export class DirectSendRefused extends Error {
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+  constructor(status: number, body: Record<string, unknown>) {
+    super(typeof body.error === "string" ? body.error : "send refused");
+    this.status = status;
+    this.body = body;
+  }
+}
+
+export interface InternalCapability {
+  token: string;
+  botId: string;
+  threadId: string;
+  generation: string;
+  turnId?: string;
+  kind: "agents" | "connectors" | "email" | "hooks" | "browser";
+  depth: number;
+  revoked?: true;
+}
+
+export interface OrinTurnEngineDeps {
+  port: () => number;
+  cfg: () => AppConfig;
+  store: Store;
+  registry: ProviderRegistry;
+  bus: EventBus;
+  sessions: SessionRegistry;
+  commandAllowlist: CommandAllowlistStore;
+  emailService: EmailService;
+  routines: () => RoutineManager | null;
+  broadcast: (payload: Record<string, unknown>, options?: { adminOnly?: boolean }) => void;
+  configStatus: () => Record<string, unknown>;
+  persistMcpServers: (next: Record<string, unknown>) => void;
+  mcpConfigBusy: { get(): boolean; set(v: boolean): void };
+}
+
+export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
+  const { store, registry, bus, sessions, commandAllowlist, broadcast } = deps;
+  const sendSequencer = new SendSequencer();
+
+  const internalCapabilities = new Map<string, InternalCapability>();
+  const activeInternalGenerationByThread = new Map<string, string>();
+  const runningTurnEngines = new Map<string, ProviderInstance>();
+  const liveTurnByThread = new Map<string, string>();
+  const toolTurnMessages = new Map<string, string>();
+  const askMessageByRequest = new Map<string, string>();
+  const pendingCommandRules = new Map<string, { botId: string; candidate: ReturnType<typeof commandAllowlistCandidate> }>();
+  const directTurnDispatchClaims = createDispatchClaims<{ id: string; threadId: string; botId: string; cancelled?: boolean }>();
+  const directTurnBots = new Map<string, BotRecord>();
+  const groupSpeakers = new Map<string, { botId: string; name: string; color: string }>();
+  const groupTurnOperations = new Map<string, Set<{ threadId: string; botId: string; cancelled: boolean }>>();
+  const retiredTurns = new Set<string>();
+  const stoppedTurns = new Set<string>();
+  const activeRootWaiters = new Map<string, { resolve(result: HostTurnResult): void; texts: string[] }>();
+
+  const emailHost = createEmailHost({
+    service: deps.emailService,
+    dataDir: DATA_DIR,
+    bot: (id) => store.bot(id) ?? undefined,
+    inRoom: (threadId) => Boolean(store.groupByThread(threadId)),
+    appendMessage: (threadId, message) => store.appendMessage(threadId, message as Omit<Message, "id" | "at">),
+  } satisfies EmailHostDeps);
+
+  const threadBusy = (botId: string, threadId: string): boolean => {
+    const task = store.taskByThread(botId, threadId);
+    return Boolean(task?.busy) || directTurnDispatchClaims.has(threadId);
+  };
+
+  const botForThread = (botId: string, threadId: string): BotRecord | null =>
+    directTurnBots.get(threadId) ?? store.projectBotForTask(botId, threadId) ?? store.bot(botId);
+
+  const runningTurnInstance = (bot: BotRecord | null | undefined, threadId: string): ProviderInstance | null =>
+    runningTurnEngines.get(threadId) ?? (bot ? registry.get(bot.modelSelection.instanceId) : null) ?? null;
+
+  const activeGroupTurnForBot = (botId: string, threadId?: string): { group: GroupRecord; threadId: string } | null => {
+    for (const [tid, speaker] of groupSpeakers.entries()) {
+      if (speaker.botId !== botId) continue;
+      if (threadId && tid !== threadId) continue;
+      const group = store.groupByThread(tid);
+      if (group) return { group, threadId: tid };
+    }
+    return null;
+  };
+
+  const groupThreadIsWorking = (_groupId: string, threadId: string): boolean => groupSpeakers.has(threadId);
+  const groupIsWorking = (group: GroupRecord): boolean => Boolean(group.busyBotId) || groupTurnOperations.has(group.id);
+
+  function groupTurnsForBot(botId: string): { group: GroupRecord; threadId: string }[] {
+    const hits: { group: GroupRecord; threadId: string }[] = [];
+    for (const [tid, speaker] of groupSpeakers.entries()) {
+      if (speaker.botId !== botId) continue;
+      const group = store.groupByThread(tid);
+      if (group) hits.push({ group, threadId: tid });
+    }
+    return hits;
+  }
+
+  function cancelGroupTurnOperations(groupId: string, threadId: string): void {
+    const ops = groupTurnOperations.get(groupId);
+    if (!ops) return;
+    for (const op of ops) {
+      if (op.threadId === threadId) op.cancelled = true;
+    }
+  }
+
+  function mintInternalCapability(input: Omit<InternalCapability, "token">): string {
+    const token = randomBytes(24).toString("base64url");
+    internalCapabilities.set(token, { ...input, token });
+    return token;
+  }
+
+  function revokeInternalCapabilitiesForThread(threadId: string): void {
+    activeInternalGenerationByThread.delete(threadId);
+    for (const [tok, cap] of internalCapabilities.entries()) {
+      if (cap.threadId === threadId) {
+        cap.revoked = true;
+        internalCapabilities.delete(tok);
+      }
+    }
+  }
+
+  function revokeInternalCapabilityGeneration(threadId: string, generation: string): void {
+    if (activeInternalGenerationByThread.get(threadId) === generation) {
+      activeInternalGenerationByThread.delete(threadId);
+    }
+    for (const [tok, cap] of internalCapabilities.entries()) {
+      if (cap.threadId === threadId && cap.generation === generation) {
+        cap.revoked = true;
+        internalCapabilities.delete(tok);
+      }
+    }
+  }
+
+  function authorizedInternalCapability(authHeader: string | undefined): InternalCapability | null {
+    if (!authHeader?.startsWith("Bearer ")) return null;
+    const token = authHeader.slice(7).trim();
+    if (!token) return null;
+    const cap = internalCapabilities.get(token);
+    if (!cap || cap.revoked) return null;
+    const expected = Buffer.from(cap.token);
+    const actual = Buffer.from(token);
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return null;
+    return cap;
+  }
+
+  let followupsReady = false;
+  let kickingCoordinator = false;
+
+  const coordinator: Coordinator = new RuntimeCoordinator({
+    dataDir: DATA_DIR,
+    wrote: () => {
+      if (kickingCoordinator) return;
+      kickingCoordinator = true;
+      queueMicrotask(() => {
+        kickingCoordinator = false;
+        coordinator.tick();
+      });
+    },
+    host: {
+      validate(node) {
+        const bot = store.bot(node.botId);
+        if (!bot || bot.hidden) return `Agent ${node.botId} is unavailable.`;
+        return undefined;
+      },
+      busy(node) {
+        return threadBusy(node.botId, node.threadId);
+      },
+      names(node, parent) {
+        const assignee = store.bot(node.botId)?.name ?? node.botId;
+        const requester = parent ? (store.bot(parent.botId)?.name ?? parent.botId) : "User";
+        return { assignee, requester };
+      },
+      park(node, question) {
+        store.appendMessage(node.threadId, {
+          role: "bot",
+          kind: "activity",
+          tool: { name: `Waiting for answer: ${question.slice(0, 140)}`, ok: true },
+        });
+      },
+      levelOf(target) {
+        const bot = store.projectBotForTask(target.botId, target.threadId) ?? store.bot(target.botId);
+        const instance = bot ? registry.get(bot.modelSelection.instanceId) : null;
+        return {
+          level: bot ? approvalModeFor(bot) : "ask",
+          driverKind: instance?.driverKind,
+        };
+      },
+      chiefOf(address) {
+        return Boolean(store.bot(address.botId)?.chiefOfStaff);
+      },
+      report(child, parent) {
+        if (!parent) return;
+        const fromBot = store.bot(child.botId);
+        const label = fromBot?.name ?? child.botId;
+        const summary = child.result ? redactSecretsInText(child.result, child.botId) : `Finished (${child.status})`;
+        if (parent.threadId !== child.threadId) {
+          store.appendMessage(parent.threadId, {
+            role: "bot",
+            kind: "activity",
+            tool: { name: `${label}: ${summary.slice(0, 180)}`, ok: child.status === "completed" },
+          });
+        }
+      },
+      changed(_groupIds, _directThreadIds) {
+        if (followupsReady) drainQueuedSends();
+      },
+      async run(node, _resumed, signal, composed): Promise<HostTurnResult> {
+        const bot = store.bot(node.botId);
+        if (!bot) return { ok: false, text: "Agent not found" };
+        let targetThreadId = node.threadId;
+        if (!store.taskByThread(bot.id, targetThreadId) && bot.threadId !== targetThreadId && !store.groupByThread(targetThreadId)) {
+          const created = store.createTask(bot.id, composed.text.slice(0, 60) || "Coordinated task", false);
+          if (created) targetThreadId = created.threadId;
+        }
+        return new Promise<HostTurnResult>((resolve) => {
+          const onAbort = () => {
+            activeRootWaiters.delete(targetThreadId);
+            void interruptDirectThread(node.botId, targetThreadId);
+            resolve({ ok: false, text: "Stopped" });
+          };
+          if (signal.aborted) {
+            resolve({ ok: false, text: "Stopped" });
+            return;
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+          activeRootWaiters.set(targetThreadId, {
+            texts: [],
+            resolve: (result) => {
+              signal.removeEventListener("abort", onAbort);
+              resolve(result);
+            },
+          });
+          void startTurn(node.botId, composed.text, {
+            threadId: targetThreadId,
+            unattended: node.origin?.kind !== "user",
+            coordinatorNodeId: node.id,
+          }).catch((err) => {
+            signal.removeEventListener("abort", onAbort);
+            activeRootWaiters.delete(targetThreadId);
+            resolve({ ok: false, text: err instanceof Error ? err.message : "Turn failed to start" });
+          });
+        });
+      },
+    },
+  });
+
+  function resolveFallbackInstance(preferred?: ModelSelection): { instance: ProviderInstance; selection: ModelSelection } | null {
+    if (preferred) {
+      const exact = registry.get(preferred.instanceId);
+      if (exact) return { instance: exact, selection: preferred };
+    }
+    const instances = registry.instances().filter((i) => i.enabled !== false);
+    const chosen = instances.find((i) => i.models?.default) ?? instances[0];
+    if (!chosen) return null;
+    return {
+      instance: chosen,
+      selection: {
+        instanceId: chosen.instanceId,
+        model: chosen.models?.default ?? "",
+      },
+    };
+  }
+
+  function closeOpenApprovals(threadId: string): void {
+    for (const key of pendingCommandRules.keys()) {
+      if (key.startsWith(`${threadId}:`)) pendingCommandRules.delete(key);
+    }
+    for (const message of store.messagesFor(threadId)) {
+      const card = message.card;
+      if (!card?.requestId || card.answered || card.dismissed) continue;
+      if (isPersistentQuestionCard(card)) {
+        askMessageByRequest.delete(`${threadId}:${card.requestId}`);
+        continue;
+      }
+      store.patchMessage(threadId, message.id, { card: { ...card, answered: "failed", dismissed: true } });
+      askMessageByRequest.delete(`${threadId}:${card.requestId}`);
+    }
+  }
+
+  async function interruptDirectThread(botId: string, threadId: string): Promise<void> {
+    stoppedTurns.add(threadId);
+    const claim = directTurnDispatchClaims.get(threadId);
+    if (claim) claim.cancelled = true;
+    const running = runningTurnEngines.get(threadId) ?? registry.get(store.projectBotForTask(botId, threadId)?.modelSelection.instanceId ?? "");
+    const liveTurnId = liveTurnByThread.get(threadId);
+    if (liveTurnId) retiredTurns.add(liveTurnId);
+    revokeInternalCapabilitiesForThread(threadId);
+    closeOpenApprovals(threadId);
+    await running?.adapter.interruptTurn(threadId, liveTurnId).catch(() => {});
+    directTurnDispatchClaims.delete(threadId);
+    directTurnBots.delete(threadId);
+    runningTurnEngines.delete(threadId);
+    if (store.taskByThread(botId, threadId)) store.setTaskActivity(botId, threadId, "idle");
+    store.setActivity(botId, "idle", threadId);
+  }
+
+  async function interruptAllDirectThreads(botId: string): Promise<void> {
+    const tasks = store.tasks(botId);
+    await Promise.allSettled(tasks.map((t) => interruptDirectThread(botId, t.threadId)));
+  }
+
+  function buildBotMcpEnvAndArgs(bot: BotRecord, threadId: string, generation: string, cfg: AppConfig): {
+    integrations: NonNullable<SendTurnInput["integrations"]>;
+  } {
+    const port = deps.port();
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const agentsToken = mintInternalCapability({
+      botId: bot.id,
+      threadId,
+      generation,
+      kind: "agents",
+      depth: 0,
+    });
+    const emailToken = mintInternalCapability({
+      botId: bot.id,
+      threadId,
+      generation,
+      kind: "email",
+      depth: 0,
+    });
+    const connectorsToken = mintInternalCapability({
+      botId: bot.id,
+      threadId,
+      generation,
+      kind: "connectors",
+      depth: 0,
+    });
+
+    const customServers = customMcpServers(cfg, bot.mcpServers ?? undefined, bot.id);
+
+    const integrations: NonNullable<SendTurnInput["integrations"]> = {
+      agents: {
+        command: process.execPath,
+        args: [SPAWNED_PROXIES.agents],
+        env: {
+          ...AGENTS_NODE_FLAG,
+          ORIN_HARNESS_URL: baseUrl,
+          ORIN_BOT_ID: bot.id,
+          ORIN_THREAD_ID: threadId,
+          ORIN_COMMS_TOKEN: agentsToken,
+        },
+      },
+      email: {
+        command: process.execPath,
+        args: [SPAWNED_PROXIES.harnessMcp, "email"],
+        env: {
+          ...AGENTS_NODE_FLAG,
+          ORIN_HARNESS_URL: baseUrl,
+          [harnessMcpTokenEnv("email")]: emailToken,
+        },
+      },
+      ...(Object.keys(customServers).length > 0 ? { custom: customServers } : {}),
+    };
+
+    if (composio.configured(cfg)) {
+      integrations.composio = {
+        command: process.execPath,
+        args: [SPAWNED_PROXIES.connectors],
+        env: {
+          ...AGENTS_NODE_FLAG,
+          ORIN_HARNESS_URL: baseUrl,
+          ORIN_BOT_ID: bot.id,
+          ORIN_THREAD_ID: threadId,
+          ORIN_CONNECTOR_TOKEN: connectorsToken,
+        },
+      };
+    }
+
+    return { integrations };
+  }
+
+  function buildBotSystemPrompt(
+    bot: BotRecord,
+    cfg: AppConfig,
+    agentsIntegration: { env?: Record<string, string | undefined> } | undefined,
+    hasComposio: boolean,
+  ) {
+    const icp = readIcpProfile();
+    const icpText = icpPromptBlock(icp);
+    const crmNote = [
+      "ORIN Local Lead-Generation CRM & Enrichment Engine is active on this machine.",
+      `You can read/write CRM entities and ICP rules via ORIN local API at http://127.0.0.1:${deps.port()}/api/crm.`,
+    ].join(" ");
+    const composioNote = hasComposio ? composioSystemPrompt(bot.connectorTools) : "";
+    const parts = [
+      ...(icpText ? [{ id: "icp-extra", label: "ICP Rules", text: icpText }] : []),
+      { id: "crm-engine", label: "ORIN CRM & Pipeline", text: crmNote },
+      ...(composioNote ? [{ id: "composio", label: "Connected Apps (Composio Email)", text: composioNote }] : []),
+    ];
+    return buildSystemPrompt(botPersona(bot), bot.soul ?? "", parts, agentsIntegration, {
+      rules: cfg.everyBotRules,
+      icp,
+    });
+  }
+
+  async function startTurn(
+    botId: string,
+    text: string,
+    opts: {
+      threadId?: string;
+      replyTo?: Message;
+      sendId?: string;
+      sender?: ResolvedSender;
+      unattended?: boolean;
+      coordinatorNodeId?: string;
+      excludeMessageIds?: readonly string[];
+      userMessage?: Message;
+    } = {},
+  ): Promise<Message> {
+    const rawBot = store.bot(botId);
+    if (!rawBot) throw Object.assign(new Error("no such bot"), { status: 404 });
+    const threadId = opts.threadId ?? rawBot.threadId;
+    const bot = store.projectBotForTask(botId, threadId) ?? rawBot;
+    const cfg = deps.cfg();
+
+    const resolved = resolveFallbackInstance(bot.modelSelection);
+    if (!resolved) {
+      throw new DirectSendRefused(409, {
+        error: "No AI engine is configured yet. Open Settings → Engines & Harness to connect Claude, Codex, Antigravity, Gemini, or an API key.",
+        code: "no_ai",
+      });
+    }
+    const { instance, selection } = resolved;
+
+    const generation = opts.coordinatorNodeId ?? randomUUID();
+    const claim = { id: generation, threadId, botId: bot.id, cancelled: false };
+    directTurnDispatchClaims.set(threadId, claim);
+    directTurnBots.set(threadId, bot);
+    activeInternalGenerationByThread.set(threadId, generation);
+    stoppedTurns.delete(threadId);
+
+    const userMessage =
+      opts.userMessage ??
+      store.appendMessage(threadId, {
+        role: "user",
+        kind: "text",
+        text,
+        replyToId: opts.replyTo?.id,
+        sendId: opts.sendId,
+        sender: opts.sender,
+      });
+
+    if (store.taskByThread(bot.id, threadId)) store.setTaskActivity(bot.id, threadId, "working");
+    store.setActivity(bot.id, "working", threadId);
+    runningTurnEngines.set(threadId, instance);
+
+    if (!opts.coordinatorNodeId) {
+      try {
+        coordinator.beginTurn({
+          id: generation,
+          address: { botId: bot.id, threadId },
+          brief: text,
+          level: approvalModeFor(bot),
+          origin: opts.unattended ? { kind: "outside" } : { kind: "user", request: text.slice(0, 200) },
+        });
+      } catch {}
+    }
+
+    const cwd = bot.cwd || workspaceDir(bot.id);
+    try {
+      mkdirSync(cwd, { recursive: true });
+    } catch {}
+
+    const { integrations } = buildBotMcpEnvAndArgs(bot, threadId, generation, cfg);
+    const systemPrompt = buildBotSystemPrompt(bot, cfg, integrations.agents, Boolean(integrations.composio));
+    const task = store.taskByThread(bot.id, threadId);
+    const resumeCursor = task?.resumeCursors?.[instance.instanceId] ?? bot.resumeCursors?.[instance.instanceId];
+    const approvalMode = approvalModeFor(bot);
+    const history = store
+      .activePath(threadId)
+      .filter((m) => m.id !== userMessage.id && m.kind === "text" && m.text && !opts.excludeMessageIds?.includes(m.id))
+      .slice(-30)
+      .map((m) => ({
+        role: (m.role === "user" ? "user" : "assistant") as "user" | "assistant",
+        text: m.text ?? "",
+      }));
+
+    try {
+      const dispatch = await instance.adapter.sendTurn({
+        threadId,
+        botId: bot.id,
+        text,
+        cwd,
+        approvalMode,
+        approvalModeNow: () => approvalModeFor(store.projectBotForTask(bot.id, threadId) ?? bot),
+        model: selection.model,
+        effort: selection.effort,
+        resumeCursor,
+        transcript: history,
+        system: systemPrompt.text,
+        systemStable: systemPrompt.stable,
+        systemVolatile: systemPrompt.volatile,
+        integrations,
+        ...(builtInBrowserEnabled(cfg) && bot.browser !== false ? { preloadBrowserTools: false } : {}),
+      });
+      if (claim.cancelled) {
+        retiredTurns.add(dispatch.turnId);
+        await instance.adapter.interruptTurn(threadId, dispatch.turnId).catch(() => {});
+      } else {
+        liveTurnByThread.set(threadId, dispatch.turnId);
+        const cap = [...internalCapabilities.values()].find((c) => c.generation === generation);
+        if (cap) cap.turnId = dispatch.turnId;
+      }
+    } catch (err) {
+      directTurnDispatchClaims.delete(threadId);
+      directTurnBots.delete(threadId);
+      runningTurnEngines.delete(threadId);
+      revokeInternalCapabilityGeneration(threadId, generation);
+      if (store.taskByThread(bot.id, threadId)) store.setTaskActivity(bot.id, threadId, "idle");
+      store.setActivity(bot.id, "idle", threadId);
+      const errMsg = err instanceof Error ? err.message : String(err);
+      store.appendMessage(threadId, {
+        role: "bot",
+        kind: "activity",
+        tool: failedTurnTool(errMsg),
+      });
+      activeRootWaiters.get(threadId)?.resolve({ ok: false, text: errMsg });
+      activeRootWaiters.delete(threadId);
+      throw err;
+    } finally {
+      if (directTurnDispatchClaims.get(threadId) === claim) {
+        directTurnDispatchClaims.delete(threadId);
+      }
+    }
+
+    return userMessage;
+  }
+
+  async function acceptDirectSend(input: DirectSendInput): Promise<DirectSendReceipt> {
+    const { botId, threadId, text, sendId, replyTo, sender } = input;
+    return sendSequencer.run(sendId, `${threadId}:${text}`, async () => {
+      const bot = store.projectBotForTask(botId, threadId) ?? store.bot(botId);
+      if (!bot) throw new DirectSendRefused(404, { error: "no such bot" });
+
+      if (sendId) {
+        const cleanId = parseSendId(sendId);
+        if (cleanId) {
+          const matched = acceptedSendMatch(store.messagesFor(threadId), cleanId, text, replyTo?.id);
+          if (matched.kind === "match") return { ok: true, threadId, message: matched.message };
+          if (matched.kind === "conflict") throw new DirectSendRefused(409, { error: "sendId already used" });
+        }
+      }
+
+      const busy = threadBusy(botId, threadId);
+      const decision = admit("direct", { followUp: input.followUp }, {
+        atCapacity: false,
+        threadBusy: busy,
+        groupTurn: Boolean(activeGroupTurnForBot(botId, threadId)),
+        parksBehindCoordination: coordinator.activeDirect(threadId, true),
+      });
+
+      if (busy && input.followUp === "steer") {
+        const running = runningTurnInstance(bot, threadId);
+        if (running?.adapter.steer) {
+          const outcome = await running.adapter.steer(threadId, text).catch(() => "refused" as const);
+          if (outcome !== "refused") {
+            const msg = store.appendMessage(threadId, {
+              role: "user",
+              kind: "text",
+              text,
+              replyToId: replyTo?.id,
+              sendId,
+              steered: true,
+              sender,
+            });
+            return { ok: true, threadId, message: msg, steered: true };
+          }
+        }
+      }
+
+      if (decision.action === "queue") {
+        const queued = queueSteeredMessage(botId, threadId, text, {
+          replyToId: replyTo?.id,
+          sendId,
+          reason: decision.reason,
+          prompt: text,
+          sender,
+          trigger: input.trigger,
+          via: input.via,
+          callId: input.callId,
+        });
+        return { ok: true, queued: true, queueId: queued.id, threadId, at: queued.queuedAt, reason: decision.reason };
+      }
+
+      const message = await startTurn(botId, text, { threadId, replyTo, sendId, sender });
+      return { ok: true, threadId, message };
+    });
+  }
+
+  async function answerRequest(
+    threadId: string,
+    instanceId: string,
+    requestId: string,
+    behavior: "allow" | "deny" | "answer",
+    message?: string,
+    _decidedFor?: { id: string; name: string },
+    always?: boolean,
+    rememberCommand?: boolean,
+  ): Promise<RequestOutcome> {
+    const running = runningTurnEngines.get(threadId) ?? registry.get(instanceId);
+    if (!running) return "unavailable";
+    const outcome = await running.adapter.respondToRequest(threadId, requestId, { behavior, message }).catch(() => "unavailable" as const);
+    const key = `${threadId}:${requestId}`;
+    const msgId = askMessageByRequest.get(key);
+    if (msgId) {
+      const existingMsg = store.messagesFor(threadId).find((m) => m.id === msgId);
+      if (existingMsg?.card) {
+        store.patchMessage(threadId, msgId, {
+          card: {
+            ...existingMsg.card,
+            answered: behavior === "deny" ? "rejected" : "answered",
+          },
+        });
+      }
+      askMessageByRequest.delete(key);
+    }
+    if (behavior === "allow" && always && rememberCommand) {
+      const pending = pendingCommandRules.get(key);
+      if (pending?.candidate) {
+        commandAllowlist.add(pending.botId, pending.candidate);
+      }
+    }
+    pendingCommandRules.delete(key);
+    return outcome;
+  }
+
+  async function respondToCard(input: {
+    auth: RequestAuth;
+    threadId: string;
+    requestId: string;
+    behavior: "allow" | "deny" | "answer";
+    message?: string;
+  }) {
+    const { auth, threadId, requestId, behavior, message } = input;
+    if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
+      return { ok: false as const, status: 401, error: "Session has ended." };
+    }
+    const bot = store.botByThread(threadId);
+    if (!bot) return { ok: false as const, status: 404, error: "Chat not found." };
+    const outcome = await answerRequest(
+      threadId,
+      botForThread(bot.id, threadId)?.modelSelection.instanceId ?? "",
+      requestId,
+      behavior,
+      message,
+      { id: bot.id, name: bot.name },
+    );
+    if (outcome === "unavailable") {
+      return { ok: false as const, status: 409, error: "The request is no longer open." };
+    }
+    return { ok: true as const };
+  }
+
+  let draining = false;
+  function drainQueuedSends(): void {
+    if (!followupsReady || draining) return;
+    draining = true;
+    try {
+      drainSteeredMessages(
+        store,
+        (botId, threadId, prompt, userMessage, excludeIds) =>
+          new Promise<void>((resolve) => {
+            void startTurn(botId, prompt, { threadId, userMessage, excludeMessageIds: excludeIds })
+              .then(() => resolve())
+              .catch(() => resolve());
+          }),
+        (botId, threadId) => threadBusy(botId, threadId) || Boolean(activeGroupTurnForBot(botId, threadId)),
+      );
+    } finally {
+      draining = false;
+    }
+  }
+
+  function startGroupTurn(
+    groupId: string,
+    text: string,
+    replyTo: Message | undefined,
+    sendId: string | undefined,
+    channelMode: "chat" | "goal",
+    _queueId: undefined,
+    options: { via?: "api"; sender?: ResolvedSender; threadId?: string; mentions?: string[] } = {},
+  ): Message {
+    const group = store.group(groupId);
+    if (!group) throw new Error(`unknown channel: ${groupId}`);
+    const threadId = options.threadId ?? group.threadId;
+    const msg = store.appendMessage(threadId, {
+      role: "user",
+      kind: "text",
+      text,
+      replyToId: replyTo?.id,
+      sendId,
+      channelMode,
+      sender: options.sender,
+    });
+    const targets = options.mentions?.length
+      ? group.memberIds.filter((id) => options.mentions!.includes(id))
+      : group.memberIds.slice(0, 1);
+    const firstBotId = targets[0];
+    if (firstBotId) {
+      const bot = store.bot(firstBotId);
+      if (bot) {
+        groupSpeakers.set(threadId, { botId: bot.id, name: bot.name, color: bot.color });
+        void startTurn(bot.id, text, { threadId, userMessage: msg }).catch(() => {
+          groupSpeakers.delete(threadId);
+        });
+      }
+    }
+    return msg;
+  }
+
+  function attachEventFold(): void {
+    bus.subscribe((event: RuntimeEvent) => {
+      if (event.turnId && retiredTurns.has(event.turnId)) return;
+
+      const ownerBot = store.botByThread(event.threadId);
+      const speaker = groupSpeakers.get(event.threadId);
+      const eventBotId = ownerBot?.id ?? speaker?.botId;
+
+      if (!(event.type === "item.completed" && event.itemType === "assistant_image")) {
+        const publicEvent =
+          event.type === "request.opened"
+            ? { ...event, command: undefined, commandLine: undefined, reads: undefined }
+            : publicReplyEvent(event, speaker?.botId, eventBotId);
+        broadcast({ kind: "runtime", event: publicEvent });
+      }
+
+      if (!ownerBot && !speaker) return;
+      const bot = ownerBot ? botForThread(ownerBot.id, event.threadId) ?? ownerBot : undefined;
+      const liveTurnId = event.turnId ?? liveTurnByThread.get(event.threadId);
+      if (event.turnId) liveTurnByThread.set(event.threadId, event.turnId);
+
+      const pushMsg = (m: Omit<Message, "id" | "at">) =>
+        store.appendMessage(event.threadId, speaker && m.role === "bot" ? { ...m, from: speaker } : m);
+
+      switch (event.type) {
+        case "session.started":
+          if (bot && event.sessionId && event.providerInstanceId) {
+            store.setResumeCursor(bot.id, event.providerInstanceId, event.sessionId, event.threadId);
+          }
+          break;
+
+        case "item.started":
+          if (event.itemType === "tool") {
+            const name = event.title ?? "tool";
+            const msg = pushMsg({
+              role: "bot",
+              kind: "activity",
+              tool: {
+                name,
+                summary: event.summary,
+                input: event.input === undefined ? undefined : redactSecretsInText(JSON.stringify(event.input), eventBotId),
+                itemId: event.itemId ?? event.eventId,
+              },
+              turnId: liveTurnId,
+            });
+            if (event.itemId) {
+              toolTurnMessages.set(`${event.threadId}:${liveTurnId ?? ""}:${event.itemId}`, msg.id);
+            }
+          }
+          break;
+
+        case "item.completed":
+          if (event.itemType === "assistant_text") {
+            const cleanText = redactSecretsInText(event.text, eventBotId);
+            if (cleanText.trim()) {
+              pushMsg({
+                role: "bot",
+                kind: "text",
+                text: cleanText,
+                turnId: event.turnId,
+                ...(event.itemId ? { itemId: event.itemId } : {}),
+              });
+              activeRootWaiters.get(event.threadId)?.texts.push(cleanText);
+            }
+          } else if (event.itemType === "assistant_image") {
+            try {
+              const raw = event.data.replace(/^data:image\/\w+;base64,/, "");
+              const bytes = Buffer.from(raw, "base64");
+              const saved = saveImage(bytes, "image/png");
+              const fileName = basename(saved.path);
+              pushMsg({
+                role: "bot",
+                kind: "text",
+                text: "",
+                attachments: [{ kind: "image", name: fileName, mime: saved.mime, path: saved.path }],
+                turnId: event.turnId,
+              });
+            } catch {}
+          } else if (event.itemType === "tool" && event.itemId) {
+            const key = `${event.threadId}:${liveTurnId ?? ""}:${event.itemId}`;
+            const messageId = toolTurnMessages.get(key);
+            toolTurnMessages.delete(key);
+            if (messageId) {
+              const existing = store.messagesFor(event.threadId).find((m) => m.id === messageId)?.tool;
+              store.patchMessage(event.threadId, messageId, {
+                tool: {
+                  ...existing,
+                  name: existing?.name ?? "tool",
+                  ok: event.ok,
+                  output: event.output === undefined ? undefined : redactSecretsInText(String(event.output), eventBotId),
+                },
+              });
+            }
+          }
+          break;
+
+        case "request.opened": {
+          const permission = event.requestType === "permission" && !event.questions?.length;
+          const asker = bot ?? (speaker ? store.bot(speaker.botId) : undefined);
+          if (event.requestId && askMessageByRequest.has(`${event.threadId}:${event.requestId}`)) break;
+
+          const effectiveMode = asker ? approvalModeFor(asker) : "ask";
+          const command =
+            permission && asker && event.requestId && !event.requiresExplicitApproval && event.command
+              ? commandAllowlistCandidate({ ...event.command, providerInstanceId: event.providerInstanceId ?? asker.modelSelection.instanceId })
+              : null;
+          const verdict =
+            permission && asker && event.requestId
+              ? autoVerdict(effectiveMode, event.tool, {
+                  requiresExplicitApproval: event.requiresExplicitApproval,
+                  commandAllowed: Boolean(command && commandAllowlist.matches(asker.id, command)),
+                  summary: event.summary,
+                  toolAllowed: Boolean(asker.alwaysAllow?.includes(event.tool)),
+                })
+              : null;
+
+          if (verdict?.approve && asker && event.requestId) {
+            const instance = runningTurnEngines.get(event.threadId) ?? registry.get(event.providerInstanceId ?? asker.modelSelection.instanceId);
+            const requestId = event.requestId;
+            void deliverFullAccessApproval(instance?.adapter, event.threadId, requestId, event.turnId, () => true).then((outcome) => {
+              if (outcome === "allowed-once" || outcome === "unavailable") {
+                if (outcome === "allowed-once") {
+                  pushMsg({ role: "bot", kind: "activity", tool: { name: `${verdict.approve}: ${event.summary.slice(0, 120)}`, ok: true } });
+                }
+                return;
+              }
+              pushMsg({ role: "bot", kind: "activity", tool: undeliveredApprovalTool(outcome, verdict.source) });
+              if (outcome === "rejected") {
+                appendDecision(DATA_DIR, {
+                  threadId: event.threadId,
+                  requestId,
+                  botId: asker.id,
+                  botName: asker.name,
+                  tool: event.tool,
+                  summary: event.summary,
+                  decision: "auto-denied",
+                  source: verdict.source,
+                });
+              }
+            });
+            break;
+          }
+
+          const message = pushMsg({
+            role: "bot",
+            kind: "options",
+            card: {
+              title: permission ? "Approval needed" : "Your agent has a question",
+              subtitle: event.summary,
+              options: [],
+              requestId: event.requestId,
+              requestType: event.requestType,
+              tool: event.tool,
+              ...(event.questions?.length ? { askQuestions: event.questions } : {}),
+              ...(command ? { commandAllowlist: command } : {}),
+            },
+          });
+          if (event.requestId) {
+            askMessageByRequest.set(`${event.threadId}:${event.requestId}`, message.id);
+            if (command && asker) pendingCommandRules.set(`${event.threadId}:${event.requestId}`, { botId: asker.id, candidate: command });
+          }
+          appendDecision(DATA_DIR, {
+            threadId: event.threadId,
+            requestId: event.requestId,
+            botId: asker?.id,
+            botName: asker?.name,
+            tool: event.tool,
+            summary: event.summary,
+            decision: "card-shown",
+            source: "no-grant",
+          });
+          break;
+        }
+
+        case "turn.completed":
+        case "session.exited": {
+          runningTurnEngines.delete(event.threadId);
+          directTurnDispatchClaims.delete(event.threadId);
+          directTurnBots.delete(event.threadId);
+          revokeInternalCapabilitiesForThread(event.threadId);
+          if (speaker) groupSpeakers.delete(event.threadId);
+          if (bot) {
+            if (store.taskByThread(bot.id, event.threadId)) store.setTaskActivity(bot.id, event.threadId, "idle");
+            store.setActivity(bot.id, "idle", event.threadId);
+          }
+          if (event.type === "turn.completed" && !event.ok && event.stopReason && !stoppedTurns.has(event.threadId)) {
+            pushMsg({ role: "bot", kind: "activity", tool: failedTurnTool(event.stopReason) });
+          }
+          const waiter = activeRootWaiters.get(event.threadId);
+          if (waiter) {
+            activeRootWaiters.delete(event.threadId);
+            waiter.resolve({
+              ok: event.type === "turn.completed" ? event.ok : false,
+              text: waiter.texts.join("\n").trim(),
+            });
+          }
+          liveTurnByThread.delete(event.threadId);
+          queueMicrotask(drainQueuedSends);
+          break;
+        }
+      }
+    });
+  }
+
+  async function handleInternalRequest(input: {
+    req: IncomingMessage;
+    res: ServerResponse;
+    url: URL;
+    path: string;
+    method: string;
+    json: (res: ServerResponse, status: number, body: unknown) => void;
+    readBody: (req: IncomingMessage, limit?: number) => Promise<any>;
+  }): Promise<boolean> {
+    const { req, res, url, path, method, json, readBody } = input;
+    if (!path.startsWith("/api/internal/")) return false;
+
+    const cap = authorizedInternalCapability(req.headers.authorization);
+    if (!cap) {
+      json(res, 401, { error: "unauthorized internal capability" });
+      return true;
+    }
+    const senderBot = store.bot(cap.botId);
+    if (!senderBot) {
+      json(res, 401, { error: "unknown bot" });
+      return true;
+    }
+
+    if (path === EMAIL_INTERNAL_MCP_PATH && method === "POST") {
+      const body = await readBody(req);
+      const reply = await emailHost.handle(
+        body,
+        { botId: senderBot.id, threadId: cap.threadId },
+        () => { if (cap.revoked) throw Object.assign(new Error("Turn ended"), { status: 401 }); },
+      );
+      json(res, 200, reply);
+      return true;
+    }
+
+    if (path.startsWith("/api/internal/connectors/")) {
+      const sub = path.slice("/api/internal/connectors/".length);
+      const cfg = deps.cfg();
+      if (sub === "tools" && method === "GET") {
+        const tools = composio.configured(cfg) ? await composio.listConnectorTools(cfg).catch(() => ({})) : {};
+        json(res, 200, { services: tools });
+        return true;
+      }
+      if (sub === "status" && method === "GET") {
+        const status = composio.configured(cfg) ? await composio.connectionStatus(cfg, [...composio.CURATED_SLUGS]).catch(() => ({})) : {};
+        json(res, 200, { services: status });
+        return true;
+      }
+    }
+
+    const chiefRoutes = createInternalChiefTeamRoutes({
+      bot: () => store.bot(cap.botId) ?? null,
+      requireActive: () => {
+        if (cap.revoked) throw Object.assign(new Error("Turn ended"), { status: 401 });
+      },
+      teams: () => [...store.sections],
+      bots: () => store.bots,
+      instances: async () =>
+        registry.instances().map((i) => ({
+          instanceId: i.instanceId,
+          driverKind: i.driverKind,
+          displayName: i.displayName ?? i.driverKind,
+          snapshot: registry.lastSnapshot(i.instanceId) ?? { state: "unknown" },
+          models: i.models,
+          capabilities: i.adapter.capabilities,
+        })),
+    });
+
+    const modelRoutes = createInternalModelRoutes({
+      requireActive: () => {
+        if (cap.revoked) throw Object.assign(new Error("Turn ended"), { status: 401 });
+      },
+      menu: () => null,
+    });
+
+    const internalHandlers: RouteHandler[] = [chiefRoutes, modelRoutes];
+    if (await dispatchRoutes(internalHandlers, { req, res, url, path, method, auth: { kind: "loopback", scopes: ["admin"] }, json, readBody })) {
+      return true;
+    }
+
+    if (path === "/api/internal/agents" && method === "GET") {
+      const peers = store.bots
+        .filter((b) => !b.hidden)
+        .map((b) => ({
+          id: b.id,
+          name: b.name,
+          title: b.title ?? "",
+          description: b.description ?? "",
+          section: b.section ?? "",
+          chiefOfStaff: Boolean(b.chiefOfStaff),
+          busy: b.busy,
+        }));
+      json(res, 200, { self: senderBot.id, bots: peers });
+      return true;
+    }
+
+    if (path === "/api/internal/coordinate-bots" && method === "POST") {
+      const body = await readBody(req);
+      const targetBotId = typeof body?.botId === "string" ? body.botId : typeof body?.targetBotId === "string" ? body.targetBotId : "";
+      const taskText = typeof body?.task === "string" ? body.task : typeof body?.brief === "string" ? body.brief : "";
+      const target = store.bot(targetBotId) ?? store.bots.find((b) => b.name.toLowerCase() === targetBotId.toLowerCase());
+      if (!target) {
+        json(res, 404, { error: `Unknown teammate: ${targetBotId}` });
+        return true;
+      }
+      const targetThreadId = typeof body?.threadId === "string" && body.threadId ? body.threadId : target.threadId;
+      const enqueued = coordinator.enqueue(
+        { botId: senderBot.id, threadId: cap.threadId },
+        cap.generation,
+        undefined,
+        { botId: target.id, threadId: targetThreadId },
+        taskText,
+      );
+      json(res, 200, { ok: true, id: enqueued.node.id, botId: target.id, threadId: targetThreadId, status: enqueued.node.status });
+      return true;
+    }
+
+    if (path === "/api/internal/assignment-status" && method === "GET") {
+      const id = url.searchParams.get("id");
+      if (id) {
+        json(res, 200, coordinator.status(id) ?? { error: "not found" });
+      } else {
+        json(res, 200, { outstanding: coordinator.outstandingFor(cap.threadId) });
+      }
+      return true;
+    }
+
+    if (path === "/api/internal/hook" && method === "POST") {
+      json(res, 200, { ok: true });
+      return true;
+    }
+
+    json(res, 404, { error: `no internal route: ${method} ${path}` });
+    return true;
+  }
+
+  return {
+    sendSequencer,
+    coordinator,
+    emailHost,
+    directTurnDispatchClaims,
+    directTurnBots,
+    groupSpeakers,
+    groupTurnOperations,
+    threadBusy,
+    botForThread,
+    runningTurnInstance,
+    activeGroupTurnForBot,
+    groupThreadIsWorking,
+    groupIsWorking,
+    groupTurnsForBot,
+    cancelGroupTurnOperations,
+    revokeInternalCapabilitiesForThread,
+    closeOpenApprovals,
+    interruptDirectThread,
+    interruptAllDirectThreads,
+    startTurn,
+    acceptDirectSend,
+    answerRequest,
+    respondToCard,
+    drainQueuedSends,
+    startGroupTurn,
+    attachEventFold,
+    handleInternalRequest,
+    setFollowupsReady(ready: boolean) {
+      followupsReady = ready;
+      if (ready) {
+        drainQueuedSends();
+        coordinator.tick();
+      }
+    },
+    shutdown() {
+      for (const tid of [...runningTurnEngines.keys()]) {
+        const bot = store.botByThread(tid);
+        if (bot) void interruptDirectThread(bot.id, tid);
+      }
+      coordinator.close();
+    },
+  };
+}

@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "google-maps-scraper",
+  "name": "Google Maps Scraper",
+  "version": "v1.30.1",
+  "kind": "engine",
+  "source": {
+    "repo": "gosom/google-maps-scraper",
+    "url": "https://github.com/gosom/google-maps-scraper",
+    "license": "MIT"
+  },
+  "runtime": {
+    "type": "binary",
+    "version": "go1.27.5",
+    "isolation": "binary"
+  },
+  "engines": [
+    {
+      "id": "google-maps-scraper",
+      "executable": "google-maps-scraper",
+      "install": "go install github.com/gosom/google-maps-scraper@v1.30.1",
+      "health": "google-maps-scraper --help",
+      "platforms": ["win32", "darwin"]
+    }
+  ],
+  "tools": [],
+  "skills": [],
+  "permissions": {
+    "network": ["google.com", "maps.google.com", "proxy.golang.org", "sum.golang.org"],
+    "filesystem": ["read:workspace", "write:~/.orin/data/engines/google-maps-scraper"],
+    "secrets": []
+  },
+  "ui": {
+    "category": "Signals"
+  }
+}

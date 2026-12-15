@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "id": "linkedin-agent-skill",
+  "name": "LinkedIn Agent Skill",
+  "version": "1.0.0",
+  "kind": "skill-pack",
+  "source": {
+    "repo": "Jakeschincariol/linkedin-agent-skill",
+    "url": "https://github.com/Jakeschincariol/linkedin-agent-skill",
+    "license": "MIT"
+  },
+  "runtime": {
+    "type": "none",
+    "version": "1",
+    "isolation": "none"
+  },
+  "engines": [],
+  "tools": [],
+  "skills": [
+    "skills/li-audit.md",
+    "skills/li-carousel.md",
+    "skills/li-comment.md",
+    "skills/li-dm.md",
+    "skills/li-human.md",
+    "skills/li-inbox.md",
+    "skills/li-plan.md",
+    "skills/li-post.md",
+    "skills/li-profile.md",
+    "skills/li-reply.md",
+    "skills/li-repurpose.md"
+  ],
+  "permissions": {
+    "network": [],
+    "filesystem": [
+      "read:workspace"
+    ],
+    "secrets": []
+  },
+  "ui": {
+    "category": "Skills"
+  }
+}

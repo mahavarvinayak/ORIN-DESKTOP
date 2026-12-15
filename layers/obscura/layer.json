@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "obscura",
+  "name": "Obscura Stealth Reader",
+  "version": "0.2.9",
+  "kind": "engine",
+  "source": {
+    "repo": "h4ckf0r0day/obscura",
+    "url": "https://github.com/h4ckf0r0day/obscura",
+    "license": "Apache-2.0"
+  },
+  "runtime": {
+    "type": "binary",
+    "version": "0.2.9",
+    "isolation": "binary"
+  },
+  "engines": [
+    {
+      "id": "obscura",
+      "executable": "obscura.exe",
+      "install": "download the pinned obscura-x86_64-windows.zip, verify its sha256, and extract it into ~/.orin/data/engines/obscura",
+      "health": "obscura --version",
+      "platforms": ["win32"]
+    }
+  ],
+  "tools": [],
+  "skills": [],
+  "permissions": {
+    "network": [],
+    "filesystem": ["read:workspace", "write:~/.orin/data/engines/obscura"],
+    "secrets": []
+  },
+  "ui": {
+    "category": "Web"
+  }
+}

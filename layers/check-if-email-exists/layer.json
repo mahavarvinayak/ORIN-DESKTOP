@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "check-if-email-exists",
+  "name": "Email Verification (Reacher)",
+  "version": "0.9.1",
+  "kind": "engine",
+  "source": {
+    "repo": "reacherhq/check-if-email-exists",
+    "url": "https://github.com/reacherhq/check-if-email-exists",
+    "license": "MIT"
+  },
+  "runtime": {
+    "type": "binary",
+    "version": "0.9.1",
+    "isolation": "binary"
+  },
+  "engines": [
+    {
+      "id": "check-if-email-exists",
+      "executable": "check_if_email_exists.exe",
+      "install": "extract the pinned check_if_email_exists-x86_64-pc-windows-msvc.tar.gz into ~/.orin/data/engines/check-if-email-exists",
+      "health": "check_if_email_exists --version",
+      "platforms": ["win32"]
+    }
+  ],
+  "tools": [],
+  "skills": [],
+  "permissions": {
+    "network": [],
+    "filesystem": ["read:workspace", "write:~/.orin/data/engines/check-if-email-exists"],
+    "secrets": []
+  },
+  "ui": {
+    "category": "Verification"
+  }
+}

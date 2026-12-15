@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "linkedin-mcp-server",
+  "name": "LinkedIn MCP Server",
+  "version": "4.32.0",
+  "kind": "mcp",
+  "source": {
+    "repo": "stickerdaniel/linkedin-mcp-server",
+    "url": "https://github.com/stickerdaniel/linkedin-mcp-server",
+    "license": "Apache-2.0"
+  },
+  "runtime": {
+    "type": "python",
+    "version": "3.13",
+    "isolation": "mcp"
+  },
+  "engines": [
+    {
+      "id": "linkedin-mcp-server",
+      "executable": "mcp-server-linkedin",
+      "install": "uv pip install mcp-server-linkedin==4.32.0",
+      "health": "python -c \"import linkedin_mcp_server\"",
+      "platforms": ["win32", "darwin"]
+    }
+  ],
+  "tools": [],
+  "skills": [],
+  "permissions": {
+    "network": ["linkedin.com"],
+    "filesystem": ["write:~/.orin/data/engines/linkedin-mcp-server"],
+    "secrets": []
+  },
+  "ui": {
+    "category": "Connections"
+  }
+}

@@ -1,0 +1,180 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { Loader2, TriangleAlert } from "lucide-react";
+
+import { t } from "@/lib/i18n";
+import type { LocaleKey } from "@/locales";
+import {
+  fetchLayers,
+  provisionLayer,
+  setLayerEnabled,
+  uninstallLayer,
+  type LayerHealth,
+  type LayerRow,
+} from "@/lib/layers";
+import { ConfirmDialog } from "../ConfirmDialog";
+import { SettingRow, SettingsEmptyRow, SettingsGroup, SettingsRows, SettingsTag, StatusDot, Switch } from "../SettingsPrimitives";
+
+type Busy = "toggle" | "provision" | "uninstall";
+
+const HEALTH_LABEL: Record<LayerHealth, LocaleKey> = {
+  ready: "settings.layers.health.ready",
+  degraded: "settings.layers.health.degraded",
+  incompatible: "settings.layers.health.incompatible",
+  unknown: "settings.layers.health.unknown",
+};
+
+function healthTone(health: LayerHealth): "success" | "warning" | null {
+  if (health === "ready") return "success";
+  if (health === "degraded" || health === "incompatible") return "warning";
+  return null;
+}
+
+function messageOf(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+function without<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+/** Layers in Settings: what is registered, on or off, installable, and removable. */
+export function LayersSection() {
+  const [layers, setLayers] = useState<LayerRow[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+  const [busy, setBusy] = useState<Record<string, Busy>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [provisioning, setProvisioning] = useState<Record<string, boolean>>({});
+  const [confirming, setConfirming] = useState<string | null>(null);
+
+  useEffect(() => {
+    const stop = new AbortController();
+    setLayers(null);
+    setLoadError(null);
+    fetchLayers(stop.signal)
+      .then((rows) => {
+        if (!stop.signal.aborted) setLayers(rows);
+      })
+      .catch((cause: unknown) => {
+        if (stop.signal.aborted) return;
+        setLayers([]);
+        setLoadError(messageOf(cause));
+      });
+    return () => stop.abort();
+  }, [reload]);
+
+  const run = async (id: string, kind: Busy, action: () => Promise<void>): Promise<void> => {
+    if (busy[id]) return;
+    setBusy((current) => ({ ...current, [id]: kind }));
+    setErrors((current) => without(current, id));
+    try {
+      await action();
+    } catch (cause) {
+      setErrors((current) => ({ ...current, [id]: messageOf(cause) }));
+    } finally {
+      setBusy((current) => without(current, id));
+    }
+  };
+
+  const toggle = (layer: LayerRow): void => {
+    void run(layer.id, "toggle", async () => {
+      const result = await setLayerEnabled(layer.id, !layer.enabled);
+      setLayers((rows) => rows?.map((row) => row.id === result.id
+        ? { ...row, enabled: result.enabled, status: result.enabled ? "enabled" : "disabled" }
+        : row) ?? rows);
+    });
+  };
+
+  const install = (layer: LayerRow): void => {
+    void run(layer.id, "provision", async () => {
+      await provisionLayer(layer.id);
+      setProvisioning((current) => ({ ...current, [layer.id]: true }));
+    });
+  };
+
+  const uninstall = (id: string): void => {
+    void run(id, "uninstall", async () => {
+      try {
+        await uninstallLayer(id);
+        setLayers((rows) => rows?.filter((row) => row.id !== id) ?? rows);
+      } finally {
+        setConfirming(null);
+      }
+    });
+  };
+
+  const confirmingLayer = layers?.find((layer) => layer.id === confirming);
+  const confirmBusy = confirmingLayer !== undefined && busy[confirmingLayer.id] === "uninstall";
+
+  const row = (layer: LayerRow): ReactNode => {
+    const state = busy[layer.id];
+    const error = errors[layer.id];
+    const installing = state === "provision";
+    const provisioned = provisioning[layer.id] === true || installing;
+    return (
+      <SettingRow
+        key={layer.id}
+        title={layer.name}
+        subtitle={`${layer.kind} · ${layer.version}`}
+        message={error
+          ? <span role="alert" className="text-danger">{t("settings.layers.error.action", { name: layer.name, message: error })}</span>
+          : provisioned
+            ? <span role="status">{t("settings.layers.provisioning")}</span>
+            : <span className="flex flex-wrap items-center gap-1.5">
+              <SettingsTag>{t(layer.enabled ? "settings.layers.status.enabled" : "settings.layers.status.disabled")}</SettingsTag>
+              <span className="inline-flex items-center"><StatusDot tone={healthTone(layer.health)} />{t(HEALTH_LABEL[layer.health])}</span>
+            </span>}
+      >
+        <Switch
+          checked={layer.enabled}
+          disabled={state !== undefined}
+          aria-label={t(layer.enabled ? "settings.layers.disable" : "settings.layers.enable", { name: layer.name })}
+          onClick={() => toggle(layer)}
+        />
+        <button type="button" className="ui-button ui-button-sm" disabled={state !== undefined || provisioning[layer.id] === true} onClick={() => install(layer)}>
+          {installing && <Loader2 size={13} className="animate-spin" />}
+          {t(installing ? "settings.layers.installing" : "settings.layers.install")}
+        </button>
+        <button type="button" className="ui-button ui-button-sm ui-button-ghost text-danger" disabled={state !== undefined} onClick={() => setConfirming(layer.id)}>
+          {state === "uninstall" && <Loader2 size={13} className="animate-spin" />}
+          {t(state === "uninstall" ? "settings.layers.uninstalling" : "settings.layers.uninstall")}
+        </button>
+      </SettingRow>
+    );
+  };
+
+  return (
+    <SettingsGroup label={t("settings.layers.group")} description={t("settings.layers.description")} block="layers">
+      <SettingsRows>
+        {layers === null && (
+          <SettingsEmptyRow><span role="status">{t("settings.layers.loading")}</span></SettingsEmptyRow>
+        )}
+        {loadError !== null && (
+          <div role="alert" className="flex min-h-11 items-center gap-3 px-4 py-3 text-[13px] leading-[18px] text-danger">
+            <TriangleAlert size={14} className="shrink-0" />
+            <span className="min-w-0 flex-1">{t("settings.layers.error.load", { message: loadError })}</span>
+            <button type="button" className="ui-button ui-button-sm shrink-0" onClick={() => setReload((count) => count + 1)}>
+              {t("settings.layers.retry")}
+            </button>
+          </div>
+        )}
+        {layers?.length === 0 && loadError === null && (
+          <SettingsEmptyRow>{t("settings.layers.empty")}</SettingsEmptyRow>
+        )}
+        {layers?.map(row)}
+      </SettingsRows>
+      <ConfirmDialog
+        open={confirmingLayer !== undefined}
+        title={t("settings.layers.uninstallTitle", { name: confirmingLayer?.name ?? "" })}
+        body={t("settings.layers.uninstallBody")}
+        confirmLabel={t("settings.layers.uninstall")}
+        tone="danger"
+        pending={confirmBusy}
+        onCancel={() => { if (!confirmBusy) setConfirming(null); }}
+        onConfirm={() => { if (confirmingLayer) uninstall(confirmingLayer.id); }}
+      />
+    </SettingsGroup>
+  );
+}
