@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="ORIN — Local-First Client Acquisition &amp; Outbound CRM Workstation">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070911"/>
+      <stop offset="50%" stop-color="#0B1020"/>
+      <stop offset="100%" stop-color="#070D16"/>
+    </linearGradient>
+
+    <radialGradient id="glowLeft" cx="18%" cy="30%" r="48%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.28"/>
+      <stop offset="60%" stop-color="#6366F1" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="glowRight" cx="84%" cy="72%" r="45%">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.26"/>
+      <stop offset="60%" stop-color="#10B981" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="wordmark" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#A5B4FC"/>
+      <stop offset="38%" stop-color="#38BDF8"/>
+      <stop offset="72%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+
+    <linearGradient id="accentLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0"/>
+      <stop offset="25%" stop-color="#6366F1" stop-opacity="0.9"/>
+      <stop offset="55%" stop-color="#22D3EE" stop-opacity="1"/>
+      <stop offset="80%" stop-color="#34D399" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#22D3EE" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0.55"/>
+    </linearGradient>
+
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#94A3B8" stroke-opacity="0.06" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <!-- Base container -->
+  <rect x="2" y="2" width="1196" height="316" rx="18" fill="url(#bg)" stroke="url(#borderGrad)" stroke-width="1.5"/>
+  <rect x="2" y="2" width="1196" height="316" rx="18" fill="url(#grid)"/>
+  <rect x="2" y="2" width="1196" height="316" rx="18" fill="url(#glowLeft)"/>
+  <rect x="2" y="2" width="1196" height="316" rx="18" fill="url(#glowRight)"/>
+
+  <!-- Top status pill -->
+  <g transform="translate(600, 56)">
+    <rect x="-178" y="-15" width="356" height="30" rx="15" fill="#0F172A" fill-opacity="0.82" stroke="#38BDF8" stroke-opacity="0.35" stroke-width="1"/>
+    <circle cx="-154" cy="0" r="4" fill="#34D399"/>
+    <text x="6" y="4.5" text-anchor="middle" fill="#CBD5E1" font-family="'Segoe UI', Inter, -apple-system, sans-serif" font-size="11.5" font-weight="600" letter-spacing="2.2">LOCAL-FIRST WINDOWS WORKSTATION</text>
+  </g>
+
+  <!-- Main Gradient Wordmark -->
+  <text x="600" y="172" text-anchor="middle" fill="url(#wordmark)" font-family="'Segoe UI', Inter, -apple-system, sans-serif" font-size="112" font-weight="800" letter-spacing="22">ORIN</text>
+
+  <!-- Gradient Hairline -->
+  <rect x="260" y="196" width="680" height="2.5" rx="1.25" fill="url(#accentLine)"/>
+
+  <!-- Tagline -->
+  <text x="600" y="234" text-anchor="middle" fill="#E2E8F0" font-family="'Segoe UI', Inter, -apple-system, sans-serif" font-size="18.5" font-weight="500" letter-spacing="0.8">
+    Multi-Agent B2B Lead Generation · Candidate Sourcing · Local SQLite Outbound CRM
+  </text>
+
+  <!-- Bottom spec bar -->
+  <text x="600" y="274" text-anchor="middle" fill="#64748B" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, monospace" font-size="12.5" letter-spacing="1.4">
+    33+ AI DRIVERS  ·  334 AUTO-ROUTED SKILLS  ·  16 ENGINE LAYERS  ·  LINKEDIN MCP  ·  UNIVERSAL EMAIL
+  </text>
+</svg>

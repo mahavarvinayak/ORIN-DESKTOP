@@ -1,0 +1,41 @@
+PROPRIETARY SOFTWARE LICENSE — ALL RIGHTS RESERVED
+
+Copyright (c) 2026 Vinayak Mahavar. All Rights Reserved.
+
+1. EXCLUSIVE OWNERSHIP
+This software, including all source code, compiled binaries, desktop installers,
+backend orchestration layers, schemas, UI designs, documentation, graphics,
+trademarks, and the "ORIN" brand name (collectively, the "Software"), is the
+sole and exclusive proprietary property of Vinayak Mahavar ("Licensor").
+
+2. NO LICENSE GRANTED
+No permission, right, or license of any kind—express, implied, or otherwise—is
+granted to any individual, company, organization, or automated system to:
+  (a) use, run, deploy, or operate the Software;
+  (b) copy, clone, fork, mirror, or reproduce any portion of the Software;
+  (c) modify, adapt, translate, or create derivative works from the Software;
+  (d) distribute, publish, sell, rent, lease, sublicense, or transfer the
+      Software or any part thereof to any third party;
+  (e) reverse engineer, decompile, disassemble, or attempt to extract source
+      code, cryptographic keys, licensing logic, or proprietary algorithms; or
+  (f) claim authorship, ownership, or affiliation with the Software or the
+      "ORIN" name, logo, or brand identity.
+
+3. COMMERCIAL LICENSING ONLY
+Access to and use of ORIN is permitted strictly under a valid, signed, and
+unrevoked commercial license key issued directly by Vinayak Mahavar, subject to
+the terms of a separate written Software License Agreement executed with the
+Licensor.
+
+4. ENFORCEMENT
+Unauthorized access, copying, distribution, modification, or commercial
+exploitation of any portion of this repository or Software constitutes willful
+copyright and intellectual property infringement and is strictly prohibited.
+All rights not expressly granted in writing by the Licensor are reserved.
+
+5. DISCLAIMER OF WARRANTY
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
+
+For authorized commercial licensing inquiries, contact Vinayak Mahavar directly.

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 42" width="1080" height="42" role="img" aria-label="ORIN Status Badges">
+  <defs>
+    <linearGradient id="b1" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#312E81"/>
+      <stop offset="100%" stop-color="#4C1D95"/>
+    </linearGradient>
+    <linearGradient id="b2" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0C4A6E"/>
+      <stop offset="100%" stop-color="#155E75"/>
+    </linearGradient>
+    <linearGradient id="b3" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#164E63"/>
+      <stop offset="100%" stop-color="#065F46"/>
+    </linearGradient>
+    <linearGradient id="b4" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#064E3B"/>
+      <stop offset="100%" stop-color="#065F46"/>
+    </linearGradient>
+    <linearGradient id="b5" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1E1B4B"/>
+      <stop offset="100%" stop-color="#312E81"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Badge 1: Proprietary -->
+  <g transform="translate(8, 5)">
+    <rect width="268" height="32" rx="8" fill="#0F172A" stroke="#F43F5E" stroke-opacity="0.55" stroke-width="1"/>
+    <rect width="84" height="32" rx="8" fill="url(#b1)"/>
+    <rect x="76" width="8" height="32" fill="url(#b1)"/>
+    <text x="42" y="20" text-anchor="middle" fill="#E0E7FF" font-family="'Segoe UI', Inter, sans-serif" font-size="10.5" font-weight="700" letter-spacing="1.1">LICENSE</text>
+    <text x="176" y="20" text-anchor="middle" fill="#FDA4AF" font-family="'Segoe UI', Inter, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.8">PROPRIETARY · ALL RIGHTS</text>
+  </g>
+
+  <!-- Badge 2: Windows x64 -->
+  <g transform="translate(288, 5)">
+    <rect width="174" height="32" rx="8" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1"/>
+    <rect width="78" height="32" rx="8" fill="url(#b2)"/>
+    <rect x="70" width="8" height="32" fill="url(#b2)"/>
+    <text x="39" y="20" text-anchor="middle" fill="#E0F2FE" font-family="'Segoe UI', Inter, sans-serif" font-size="10.5" font-weight="700" letter-spacing="1">TARGET</text>
+    <text x="126" y="20" text-anchor="middle" fill="#7DD3FC" font-family="'Segoe UI', Inter, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.8">WINDOWS x64</text>
+  </g>
+
+  <!-- Badge 3: Electron + Node 24 -->
+  <g transform="translate(474, 5)">
+    <rect width="194" height="32" rx="8" fill="#0F172A" stroke="#22D3EE" stroke-opacity="0.45" stroke-width="1"/>
+    <rect width="84" height="32" rx="8" fill="url(#b3)"/>
+    <rect x="76" width="8" height="32" fill="url(#b3)"/>
+    <text x="42" y="20" text-anchor="middle" fill="#CFFAFE" font-family="'Segoe UI', Inter, sans-serif" font-size="10.5" font-weight="700" letter-spacing="1">RUNTIME</text>
+    <text x="139" y="20" text-anchor="middle" fill="#67E8F9" font-family="'Segoe UI', Inter, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.8">ELECTRON · NODE 24</text>
+  </g>
+
+  <!-- Badge 4: 33+ AI Drivers -->
+  <g transform="translate(680, 5)">
+    <rect width="184" height="32" rx="8" fill="#0F172A" stroke="#34D399" stroke-opacity="0.45" stroke-width="1"/>
+    <rect width="90" height="32" rx="8" fill="url(#b4)"/>
+    <rect x="82" width="8" height="32" fill="url(#b4)"/>
+    <text x="45" y="20" text-anchor="middle" fill="#D1FAE5" font-family="'Segoe UI', Inter, sans-serif" font-size="10.5" font-weight="700" letter-spacing="1">AI DRIVERS</text>
+    <text x="137" y="20" text-anchor="middle" fill="#6EE7B7" font-family="'Segoe UI', Inter, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.8">33+ BUILT-IN</text>
+  </g>
+
+  <!-- Badge 5: 334 Skills -->
+  <g transform="translate(876, 5)">
+    <rect width="196" height="32" rx="8" fill="#0F172A" stroke="#A5B4FC" stroke-opacity="0.45" stroke-width="1"/>
+    <rect width="74" height="32" rx="8" fill="url(#b5)"/>
+    <rect x="66" width="8" height="32" fill="url(#b5)"/>
+    <text x="37" y="20" text-anchor="middle" fill="#E0E7FF" font-family="'Segoe UI', Inter, sans-serif" font-size="10.5" font-weight="700" letter-spacing="1">SKILLS</text>
+    <text x="135" y="20" text-anchor="middle" fill="#C7D2FE" font-family="'Segoe UI', Inter, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.8">334 AUTO-ROUTED</text>
+  </g>
+</svg>
