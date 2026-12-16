@@ -42,7 +42,11 @@ const bridge = {
   onChatLink: () => () => {},
   applySkin: () => {},
   desktopNotifications: {
-    show: () => {},
+    show: async () => false,
+    onOpen: () => () => {},
+    status: async () => null,
+    test: async () => null,
+    openSettings: async () => false,
     supported: false,
   },
   desktopProfile: {

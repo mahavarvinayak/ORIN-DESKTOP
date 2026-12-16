@@ -512,6 +512,15 @@ function publishRecord(path, record, prepareMessage, acquireMessage) {
       linkSync(candidatePath, path);
       return true;
     } catch (error) {
+      if (error?.code === "EPERM" || error?.code === "ENOTSUP" || error?.code === "EXDEV") {
+        try {
+          writeFileSync(path, `${JSON.stringify(record)}\n`, { flag: "wx", mode: 0o600, flush: true });
+          return true;
+        } catch (wxError) {
+          if (wxError?.code === "EEXIST") return false;
+          throw leaseError(acquireMessage, wxError);
+        }
+      }
       if (error?.code === "EEXIST") return false;
       throw leaseError(acquireMessage, error);
     }
@@ -696,7 +705,17 @@ function acquireDataDirLeaseInternal(dataDir, options = {}) {
         acquired = true;
         break;
       } catch (error) {
-        if (error?.code !== "EEXIST") {
+        if (error?.code === "EPERM" || error?.code === "ENOTSUP" || error?.code === "EXDEV") {
+          try {
+            writeFileSync(leasePath, `${JSON.stringify(owner)}\n`, { flag: "wx", mode: 0o600, flush: true });
+            acquired = true;
+            break;
+          } catch (wxError) {
+            if (wxError?.code !== "EEXIST") {
+              throw leaseError("ORIN cannot acquire its data-directory lease.", wxError);
+            }
+          }
+        } else if (error?.code !== "EEXIST") {
           throw leaseError("ORIN cannot acquire its data-directory lease.", error);
         }
       }
