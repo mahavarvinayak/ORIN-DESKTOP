@@ -201,14 +201,35 @@ function readRawMachineId() {
   return null;
 }
 
+const LEGACY_MACHINE_PREFIXES = ["openmausbot-machine", "mausbot-machine"];
+let cachedRawMachineId;
+let cachedLegacyMachineIds;
+
+function rawMachineId() {
+  if (cachedRawMachineId === undefined) cachedRawMachineId = readRawMachineId();
+  return cachedRawMachineId;
+}
+
+function hashMachineId(prefix, raw) {
+  return createHash("sha256").update(`${prefix}:${raw.toLowerCase()}`).digest("hex").slice(0, 32);
+}
+
 function machineId() {
   if (cachedMachineId === undefined) {
-    const raw = readRawMachineId();
-    cachedMachineId = raw === null
-      ? null
-      : createHash("sha256").update(`orin-machine:${raw.toLowerCase()}`).digest("hex").slice(0, 32);
+    const raw = rawMachineId();
+    cachedMachineId = raw === null ? null : hashMachineId("orin-machine", raw);
   }
   return cachedMachineId;
+}
+
+/** Matches the current ORIN machine hash or a pre-rebrand hash derived from the exact same OS machine ID. */
+function isCurrentMachineHash(value, current) {
+  if (value === current) return true;
+  if (cachedLegacyMachineIds === undefined) {
+    const raw = rawMachineId();
+    cachedLegacyMachineIds = raw === null ? [] : LEGACY_MACHINE_PREFIXES.map((prefix) => hashMachineId(prefix, raw));
+  }
+  return cachedLegacyMachineIds.includes(value);
 }
 
 /**
@@ -279,7 +300,7 @@ function sameMachine(record, dir) {
   if (fromAnotherPidNamespace(record)) return false;
   const machine = machineId();
   if (machine !== null && typeof record.machine === "string") {
-    if (record.machine !== machine) return false;
+    if (!isCurrentMachineHash(record.machine, machine)) return false;
     if (process.platform === "darwin") return true;
   }
   if (record.host === hostname()) return true;
@@ -814,6 +835,7 @@ export function clearRecordsAnotherMachineLeftInOwnFolder(dataDir, { removed, lo
   const stale = (record) => {
     const mine = machine();
     if (typeof mine !== "string" || typeof record.machine !== "string" || record.machine === mine) return false;
+    if (machine === machineId && isCurrentMachineHash(record.machine, mine)) return false;
     // Asked once, and only when there is such a record: it starts `df` and `mount`.
     return (alone ??= local(dataDir) === true);
   };

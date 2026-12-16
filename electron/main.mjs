@@ -526,14 +526,14 @@ function stopServer() {
 }
 
 function formatStartupFailure() {
-  const tail = startupLogs
-    .filter((l) => l.includes("[stderr]") || l.includes("[main]"))
-    .slice(-10)
-    .join("\n");
+  const relevant = startupLogs.filter((l) => l.includes("[stderr]") || l.includes("[main]"));
+  const errorLine = [...relevant].reverse().find((l) => /\b([A-Za-z]*Error|Exception|ERR_[A-Z_]+):/.test(l));
+  const tail = relevant.slice(-10);
+  const snippet = errorLine && !tail.includes(errorLine) ? [errorLine, "...", ...tail] : tail;
   const lines = [
     `The local ORIN server did not respond on port ${activePort}.`,
     lastServerExitCode !== null ? `Last exit code: ${lastServerExitCode}` : "",
-    tail ? `\nDetails:\n${tail}` : "",
+    snippet.length ? `\nDetails:\n${snippet.join("\n")}` : "",
     `\nLog file: ${startupLogFile()}`,
   ].filter(Boolean);
   return lines.join("\n");
