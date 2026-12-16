@@ -70,6 +70,7 @@ export interface CompanyDto {
   id: string;
   name: string;
   domain: string;
+  linkedin_url: string;
   size: string;
   summary: string;
   tags: string;
@@ -85,6 +86,9 @@ export interface PersonDto {
   email: string;
   email_status: EmailStatus;
   linkedin_url: string;
+  connection_note: string;
+  followup_dm: string;
+  linkedin_opened_at: IsoTimestamp | null;
   location: string;
   created_at: IsoTimestamp;
   updated_at: IsoTimestamp;
@@ -212,6 +216,28 @@ export interface MailOAuthStatusView {
 }
 
 export type MailOAuthStatusResult = MailOAuthStatusView | MailOAuthFailure;
+
+export type LinkedInCapZone = "green" | "amber" | "red";
+
+export interface LinkedInGuardStatus {
+  readOnly: true;
+  dailyCap: number;
+  minCap: number;
+  maxCap: number;
+  defaultCap: number;
+  zone: LinkedInCapZone;
+  dayKey: string;
+  timezone: string;
+  usedToday: number;
+  cachedToday: number;
+  remainingToday: number;
+  paused: boolean;
+  pauseReason: string;
+  pausedAt: IsoTimestamp | null;
+  lastLiveAt: number;
+  cacheTtlDays: number;
+  pacingSeconds: readonly [number, number];
+}
 
 export interface SettingDto {
   key: string;

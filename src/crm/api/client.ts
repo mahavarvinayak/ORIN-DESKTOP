@@ -16,6 +16,7 @@ import type {
   ConnectionKind,
   ConnectionView,
   IsoTimestamp,
+  LinkedInGuardStatus,
   MailOAuthStartResult,
   MailOAuthStatusResult,
   MessageCreate,
@@ -49,6 +50,7 @@ export const CRM_OBJECTS = [
 ] as const;
 
 export type CrmObject = (typeof CRM_OBJECTS)[number];
+export type CrmExportObject = CrmObject | "leads";
 
 const CRM_OBJECT_SET: ReadonlySet<string> = new Set(CRM_OBJECTS);
 
@@ -281,6 +283,12 @@ export interface CrmCampaignsApi {
   resume(campaignId: string): Promise<CampaignDto>;
 }
 
+export interface CrmLinkedInGuardApi {
+  get(options?: CrmRequestOptions): Promise<LinkedInGuardStatus>;
+  setCap(dailyCap: number): Promise<LinkedInGuardStatus>;
+  resume(): Promise<LinkedInGuardStatus>;
+}
+
 export interface CrmClient {
   list<K extends CrmObject>(object: K, options?: CrmListOptions): Promise<CrmRow<K>[]>;
   get<K extends CrmObject>(
@@ -292,11 +300,13 @@ export interface CrmClient {
   update<K extends CrmObject>(object: K, id: CrmId<K>, patch: CrmUpdateMap[K]): Promise<CrmRow<K>>;
   remove<K extends CrmObject>(object: K, id: CrmId<K>): Promise<void>;
   importCsv(request: CrmImportRequest): Promise<ImportReport>;
-  exportCsv(object: CrmObject, options?: CrmRequestOptions): Promise<string>;
+  exportCsv(object: CrmExportObject, options?: CrmRequestOptions): Promise<string>;
+  exportTsv(object: CrmExportObject, options?: CrmRequestOptions): Promise<string>;
   settings: CrmSettingsApi;
   connections: CrmConnectionsApi;
   savedViews: CrmSavedViewsApi;
   campaigns: CrmCampaignsApi;
+  linkedinGuard: CrmLinkedInGuardApi;
 }
 
 export const CRM_OUTBOX_STATES = ["QUEUED", "SENDING", "UNKNOWN", "SENT", "FAILED"] as const;
@@ -419,6 +429,15 @@ export function createCrmClient(fetchImpl: ServerFetch = serverFetch): CrmClient
       if (!response.ok) throw await errorFromResponse(response);
       return response.text();
     },
+    async exportTsv(object, options = {}) {
+      const response = await fetchImpl(`${BASE}/export?object=${encodeURIComponent(object)}&format=tsv`, {
+        method: "GET",
+        headers: { accept: "text/tab-separated-values" },
+        signal: options.signal,
+      });
+      if (!response.ok) throw await errorFromResponse(response);
+      return response.text();
+    },
     settings: {
       list: (options = {}) =>
         requestJson<SettingDto[]>(fetchImpl, settingsPath, "GET", undefined, options.signal),
@@ -512,6 +531,14 @@ export function createCrmClient(fetchImpl: ServerFetch = serverFetch): CrmClient
         requestJson<CampaignDto>(fetchImpl, `${recordPath("campaigns", campaignId)}/pause`, "POST"),
       resume: (campaignId) =>
         requestJson<CampaignDto>(fetchImpl, `${recordPath("campaigns", campaignId)}/resume`, "POST"),
+    },
+    linkedinGuard: {
+      get: (options = {}) =>
+        requestJson<LinkedInGuardStatus>(fetchImpl, `${BASE}/linkedin-guard`, "GET", undefined, options.signal),
+      setCap: (dailyCap) =>
+        requestJson<LinkedInGuardStatus>(fetchImpl, `${BASE}/linkedin-guard`, "PUT", { dailyCap }),
+      resume: () =>
+        requestJson<LinkedInGuardStatus>(fetchImpl, `${BASE}/linkedin-guard/resume`, "POST"),
     },
   };
 }

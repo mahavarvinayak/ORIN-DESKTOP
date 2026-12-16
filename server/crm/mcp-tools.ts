@@ -6,21 +6,27 @@
 // its provider.
 import type { DatabaseSync } from "node:sqlite";
 
+import { LINKEDIN_SEND_DISABLED_MESSAGE, getLinkedInGuardStatus } from "../linkedin-guard.ts";
 import { compileToolSchema, schemaProblems } from "../mcp-schema-validator.ts";
 import { isWorkdayOpen, readCapsConfig } from "./caps.ts";
 import type { Outbox } from "./outbox.ts";
 import type { CrmRepositories } from "./repositories.ts";
 import {
+  EMAIL_STATUSES,
   MESSAGE_CHANNELS,
   OPPORTUNITY_STAGES,
+  type CompanyRow,
+  type EmailStatus,
   type MessageChannel,
   type MessageRow,
   type OpportunityRow,
+  type OpportunityStage,
+  type PersonRow,
 } from "./types.ts";
 
 export const CRM_INTERNAL_MCP_PATH = "/api/internal/crm/mcp";
 
-export const CRM_INSTRUCTIONS = "ORIN CRM tools: search and read opportunities, draft and revise messages, ask for a person's approval, queue an approved message for the outbox worker, log activity, and check sending caps. orin_queue_send only enqueues; it never sends inline.";
+export const CRM_INSTRUCTIONS = "ORIN CRM tools (email-first, LinkedIn read-only co-pilot): save verified leads with orin_save_lead (including website/LinkedIn URLs and manual-copy connection notes), search and read opportunities, draft and revise messages, ask for a person's approval, queue an APPROVED email for the outbox worker, log activity, and check sending caps plus daily LinkedIn read usage. Automated LinkedIn sending is disabled in ORIN v1; orin_queue_send only enqueues emails and never sends inline.";
 
 export interface CrmToolAnnotations {
   readonly readOnlyHint: boolean;
@@ -58,7 +64,7 @@ export interface CrmToolResult {
 
 const READ: CrmToolAnnotations = Object.freeze({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
 const WRITE: CrmToolAnnotations = Object.freeze({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
-/** Leaves this installation to a mail or LinkedIn provider. */
+/** Leaves this installation to a mail provider (email-only in ORIN v1). */
 const OUTBOUND: CrmToolAnnotations = Object.freeze({ readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
 
 function tool(
@@ -78,9 +84,35 @@ function tool(
 
 const id = (description: string) => ({ type: "string", minLength: 1, maxLength: 128, description });
 const text = (maxLength: number, description: string) => ({ type: "string", maxLength, description });
-const channel = { type: "string", enum: MESSAGE_CHANNELS, description: "EMAIL (default), LINKEDIN or BOTH." };
+const channel = { type: "string", enum: MESSAGE_CHANNELS, description: "EMAIL (default; only channel that can be queued for automated sending). LINKEDIN drafts are manual-copy only in ORIN v1." };
 
 export const CRM_TOOL_DEFINITIONS: readonly CrmToolDefinition[] = [
+  tool(
+    "orin_save_lead",
+    "Create or update a verified lead in the CRM: upserts the company (by domain, LinkedIn URL, or name), the person (by LinkedIn URL or email), and optionally an opportunity, plus optional manual-copy LinkedIn connection note (target <= 300 chars) and follow-up DM.",
+    {
+      full_name: text(200, "Decision-maker full name."),
+      company_name: text(200, "Company name."),
+      company_domain: text(255, "Company website or domain."),
+      company_linkedin_url: text(500, "Company LinkedIn page URL."),
+      company_size: text(100, "Company size or headcount band."),
+      company_summary: text(2000, "Short company summary."),
+      title: text(200, "Job title or role."),
+      email: text(320, "Verified or candidate work email."),
+      email_status: { type: "string", enum: EMAIL_STATUSES, description: "Email verification status." },
+      linkedin_url: text(500, "Person's LinkedIn profile URL."),
+      location: text(200, "City or region."),
+      connection_note: text(1000, "Short LinkedIn connection note for manual copy (target <= 300 chars)."),
+      followup_dm: text(2000, "Optional follow-up LinkedIn DM after acceptance (manual copy only)."),
+      why_now: text(1000, "Short buying signal or reason to reach out now (saved as proof_hook)."),
+      stage: { type: "string", enum: OPPORTUNITY_STAGES, description: "Opportunity stage. Defaults to SIGNAL (or VERIFIED if email_status is VERIFIED)." },
+      icp_score: { type: "integer", minimum: 0, maximum: 100, description: "ICP fit score from 0 to 100." },
+      source: text(120, "Lead source, e.g. web-research or linkedin."),
+      create_opportunity: { type: "boolean", description: "Create or update an opportunity for this person. Default true." },
+    },
+    ["full_name"],
+    WRITE,
+  ),
   tool(
     "orin_search_opportunities",
     "Search ORIN CRM opportunities by free text (source, proof hook or id), stage and minimum ICP score. Returns the newest best-scoring matches.",
@@ -137,7 +169,7 @@ export const CRM_TOOL_DEFINITIONS: readonly CrmToolDefinition[] = [
   ),
   tool(
     "orin_queue_send",
-    "Queue an APPROVED message in the CRM outbox for the sending worker. Only enqueues: it never sends inline and refuses any message that is not APPROVED.",
+    "Queue an APPROVED email message in the CRM outbox for the sending worker. Only enqueues EMAIL messages: refuses LINKEDIN messages and anything not APPROVED, and never sends inline.",
     { message_id: id("An APPROVED outbound message.") },
     ["message_id"],
     OUTBOUND,
@@ -323,6 +355,7 @@ function requestApproval(deps: CrmToolDeps, args: Record<string, unknown>): CrmT
   const { repositories } = deps.service;
   const message = repositories.messages.get(messageId);
   if (message === null) return fail(`No message with id ${messageId}.`);
+  if (message.channel === "LINKEDIN") return fail(LINKEDIN_SEND_DISABLED_MESSAGE);
   if (message.status === "PENDING_HUMAN_APPROVAL") {
     return ok(`Message ${messageId} is already waiting for a person's approval.`, { message });
   }
@@ -343,6 +376,7 @@ function queueSend(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolRes
   const { repositories, outbox, db } = deps.service;
   const message = repositories.messages.get(messageId);
   if (message === null) return fail(`No message with id ${messageId}.`);
+  if (message.channel === "LINKEDIN") return fail(LINKEDIN_SEND_DISABLED_MESSAGE);
   if (message.direction !== "OUT") return fail(`Message ${messageId} is not an outgoing message.`);
   if (message.status !== "APPROVED") {
     return fail(`Message ${messageId} is ${message.status}; only an APPROVED message can be queued. Get a person's approval first.`);
@@ -356,7 +390,7 @@ function queueSend(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolRes
     });
   }
   const at = (deps.now ?? (() => new Date()))().toISOString();
-  const provider = message.channel === "LINKEDIN" ? "linkedin" : "smtp";
+  const provider = "smtp";
   const inserted = db
     .prepare(
       `INSERT OR IGNORE INTO outbox
@@ -407,14 +441,188 @@ function checkCaps(deps: CrmToolDeps): CrmToolResult {
     (db.prepare("SELECT status, COUNT(*) AS count FROM messages GROUP BY status").all() as unknown as Array<{ status: string; count: number }>)
       .map((row) => [row.status, Number(row.count)]),
   );
+  const linkedinGuard = getLinkedInGuardStatus(db, now);
   return ok(
-    `Sending caps: ${config.dailyCap === 0 ? "no daily cap" : `${config.dailyCap} a day`}, drip ${config.dripMinMinutes}-${config.dripMaxMinutes} min, ${config.workday === null ? "any hour" : workdayOpen ? "workday open" : "workday closed"} (${config.timezone}).`,
-    { config, workday_open: workdayOpen, now: now.toISOString(), outbox, messages },
+    `Sending caps (email): ${config.dailyCap === 0 ? "no daily cap" : `${config.dailyCap} a day`}, drip ${config.dripMinMinutes}-${config.dripMaxMinutes} min, ${config.workday === null ? "any hour" : workdayOpen ? "workday open" : "workday closed"} (${config.timezone}). LinkedIn reads (read-only): ${linkedinGuard.usedToday}/${linkedinGuard.dailyCap} today (${linkedinGuard.cachedToday} cached)${linkedinGuard.paused ? " [PAUSED]" : ""}.`,
+    { config, workday_open: workdayOpen, now: now.toISOString(), outbox, messages, linkedin_guard: linkedinGuard },
   );
+}
+
+const HTTPS_SCHEME = "https:" + "//";
+
+function trimmed(args: Record<string, unknown>, key: string): string | undefined {
+  const value = args[key];
+  if (typeof value !== "string") return undefined;
+  const clean = value.trim();
+  return clean === "" ? undefined : clean;
+}
+
+function normalizeDomainKey(raw: string): string {
+  const clean = raw.trim().toLowerCase().replace(/^https?:\/\//u, "").replace(/^www\./u, "");
+  return clean.split(/[/?#]/u)[0] ?? "";
+}
+
+function normalizeLinkedInKey(raw: string): string {
+  const clean = raw.trim();
+  if (!clean) return "";
+  try {
+    const withScheme = /^https?:\/\//iu.test(clean) ? clean : `${HTTPS_SCHEME}${clean}`;
+    const parsed = new URL(withScheme);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./u, "");
+    const path = parsed.pathname.toLowerCase().replace(/\/+$/u, "");
+    return `${host}${path}`;
+  } catch {
+    return clean.toLowerCase().replace(/\/+$/u, "");
+  }
+}
+
+function saveLead(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolResult {
+  const fullName = trimmed(args, "full_name");
+  if (fullName === undefined) return fail("full_name is required.");
+  const { repositories } = deps.service;
+
+  const companyName = trimmed(args, "company_name");
+  const companyDomain = trimmed(args, "company_domain");
+  const companyLinkedin = trimmed(args, "company_linkedin_url");
+  const companySize = trimmed(args, "company_size");
+  const companySummary = trimmed(args, "company_summary");
+
+  let company: CompanyRow | null = null;
+  let companyCreated = false;
+  if (companyName || companyDomain || companyLinkedin) {
+    const domainKey = companyDomain ? normalizeDomainKey(companyDomain) : "";
+    const liKey = companyLinkedin ? normalizeLinkedInKey(companyLinkedin) : "";
+    const nameKey = companyName ? companyName.toLowerCase() : "";
+    const existing = repositories.companies.list().find((row) =>
+      (domainKey !== "" && row.domain !== "" && normalizeDomainKey(row.domain) === domainKey)
+      || (liKey !== "" && row.linkedin_url !== "" && normalizeLinkedInKey(row.linkedin_url) === liKey)
+      || (nameKey !== "" && row.name.trim().toLowerCase() === nameKey),
+    ) ?? null;
+    if (existing) {
+      const patch: Partial<CompanyRow> = {};
+      if (companyName) patch.name = companyName;
+      if (companyDomain) patch.domain = companyDomain;
+      if (companyLinkedin) patch.linkedin_url = companyLinkedin;
+      if (companySize) patch.size = companySize;
+      if (companySummary) patch.summary = companySummary;
+      company = Object.keys(patch).length > 0 ? repositories.companies.update(existing.id, patch) ?? existing : existing;
+    } else {
+      company = repositories.companies.create({
+        name: companyName ?? domainKey,
+        domain: companyDomain ?? "",
+        linkedin_url: companyLinkedin ?? "",
+        size: companySize ?? "",
+        summary: companySummary ?? "",
+      });
+      companyCreated = true;
+    }
+  }
+
+  const title = trimmed(args, "title");
+  const email = trimmed(args, "email");
+  const emailStatusRaw = trimmed(args, "email_status");
+  const emailStatus = emailStatusRaw && (EMAIL_STATUSES as readonly string[]).includes(emailStatusRaw)
+    ? emailStatusRaw as EmailStatus
+    : undefined;
+  const linkedinUrl = trimmed(args, "linkedin_url");
+  const location = trimmed(args, "location");
+  const connectionNote = trimmed(args, "connection_note");
+  const followupDm = trimmed(args, "followup_dm");
+
+  const personLiKey = linkedinUrl ? normalizeLinkedInKey(linkedinUrl) : "";
+  const personEmailKey = email ? email.toLowerCase() : "";
+  const existingPerson = repositories.people.list().find((row) =>
+    (personLiKey !== "" && row.linkedin_url !== "" && normalizeLinkedInKey(row.linkedin_url) === personLiKey)
+    || (personEmailKey !== "" && row.email !== "" && row.email.trim().toLowerCase() === personEmailKey),
+  ) ?? null;
+
+  let person: PersonRow;
+  let personCreated = false;
+  if (existingPerson) {
+    const patch: Partial<PersonRow> = { full_name: fullName };
+    if (company) patch.company_id = company.id;
+    if (title) patch.title = title;
+    if (email) patch.email = email;
+    if (emailStatus) patch.email_status = emailStatus;
+    if (linkedinUrl) patch.linkedin_url = linkedinUrl;
+    if (location) patch.location = location;
+    if (connectionNote) patch.connection_note = connectionNote;
+    if (followupDm) patch.followup_dm = followupDm;
+    person = repositories.people.update(existingPerson.id, patch) ?? existingPerson;
+  } else {
+    person = repositories.people.create({
+      full_name: fullName,
+      company_id: company?.id ?? null,
+      title: title ?? "",
+      email: email ?? "",
+      email_status: emailStatus ?? "UNVERIFIED",
+      linkedin_url: linkedinUrl ?? "",
+      location: location ?? "",
+      connection_note: connectionNote ?? "",
+      followup_dm: followupDm ?? "",
+    });
+    personCreated = true;
+  }
+
+  let opportunity: OpportunityRow | null = null;
+  let opportunityCreated = false;
+  if (args.create_opportunity !== false) {
+    const whyNow = trimmed(args, "why_now");
+    const source = trimmed(args, "source");
+    const stageRaw = trimmed(args, "stage");
+    const stage = stageRaw && (OPPORTUNITY_STAGES as readonly string[]).includes(stageRaw)
+      ? stageRaw as OpportunityStage
+      : undefined;
+    const icpScore = numberArg(args, "icp_score");
+    const existingOpp = repositories.opportunities.list().find((row) => row.person_id === person.id) ?? null;
+    if (existingOpp) {
+      const patch: Partial<OpportunityRow> = {};
+      if (company) patch.company_id = company.id;
+      if (whyNow) patch.proof_hook = whyNow;
+      if (source) patch.source = source;
+      if (stage) patch.stage = stage;
+      if (icpScore !== undefined) patch.icp_score = Math.max(0, Math.min(100, Math.round(icpScore)));
+      opportunity = Object.keys(patch).length > 0 ? repositories.opportunities.update(existingOpp.id, patch) ?? existingOpp : existingOpp;
+    } else {
+      opportunity = repositories.opportunities.create({
+        person_id: person.id,
+        company_id: company?.id ?? person.company_id,
+        stage: stage ?? (emailStatus === "VERIFIED" ? "VERIFIED" : "SIGNAL"),
+        icp_score: icpScore !== undefined ? Math.max(0, Math.min(100, Math.round(icpScore))) : 0,
+        source: source ?? "research",
+        proof_hook: whyNow ?? "",
+      });
+      opportunityCreated = true;
+    }
+  }
+
+  repositories.activities.create({
+    entity_type: opportunity ? "opportunity" : "person",
+    entity_id: opportunity ? opportunity.id : person.id,
+    type: "lead_saved",
+    detail: JSON.stringify({
+      person_id: person.id,
+      company_id: company?.id ?? null,
+      opportunity_id: opportunity?.id ?? null,
+      person_created: personCreated,
+      company_created: companyCreated,
+      opportunity_created: opportunityCreated,
+    }),
+  });
+
+  const actionLabel = personCreated ? "Saved new lead" : "Updated lead";
+  const orgSuffix = company ? ` at ${company.name}` : "";
+  return ok(`${actionLabel} ${person.full_name}${orgSuffix}.`, {
+    company,
+    person,
+    opportunity,
+    created: { company: companyCreated, person: personCreated, opportunity: opportunityCreated },
+  });
 }
 
 function callTool(deps: CrmToolDeps, name: string, args: Record<string, unknown>): CrmToolResult {
   switch (name) {
+    case "orin_save_lead": return saveLead(deps, args);
     case "orin_search_opportunities": return searchOpportunities(deps, args);
     case "orin_get_opportunity": return getOpportunity(deps, args);
     case "orin_create_draft": return createDraft(deps, args);

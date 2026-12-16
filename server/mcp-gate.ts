@@ -19,7 +19,16 @@ import { capToolListResult, toolLimitFromEnv } from "./tool-count-limit.ts";
 import { TOOL_LIST_RECORD_ENV, TOOL_LIST_SHARE_ENV, recordToolList, toolsListResultForSessionShare } from "./tool-list-share.ts";
 import { textOnlyToolsFromEnv, withoutResultImages } from "./mcp-text-only.ts";
 import { MCP_CLOCK_ENV, noteToolsListed } from "./mcp-start-clock.ts";
+import type { DatabaseSync } from "node:sqlite";
 import { LIST_CACHE_ENV, createListFront, listWaitFromEnv, secretValues } from "./mcp-list-front.ts";
+import {
+  LINKEDIN_WRITE_BLOCKED_MESSAGE,
+  isLinkedInServer,
+  isLinkedInToolAllowed,
+  openLinkedInGuardDb,
+  prepareLinkedInRead,
+  recordLinkedInResult,
+} from "./linkedin-guard.ts";
 
 type Json = Record<string, unknown>;
 
@@ -32,7 +41,7 @@ function gateEnvironment(): NodeJS.ProcessEnv {
     const value = JSON.parse(process.env[key] ?? "");
     if (!value || typeof value !== "object" || Array.isArray(value)
       || !["ORIN_GATE_NAME", "ORIN_GATE_UPSTREAM"].every(name => typeof value[name] === "string")
-      || (typeof value.ORIN_GATE_TOOL_SCOPE !== "string" && typeof value[GATE_APPS_ENV] !== "string" && typeof value.ORIN_GATE_SEARCH !== "string")
+      || (typeof value.ORIN_GATE_TOOL_SCOPE !== "string" && typeof value[GATE_APPS_ENV] !== "string" && typeof value.ORIN_GATE_SEARCH !== "string" && value.ORIN_GATE_LINKEDIN_GUARD !== "1")
       || !Object.entries(value).every(([name, setting]) => GATE_ENV_KEYS.includes(name) && typeof setting === "string")) throw new Error();
     return value;
   } catch {
@@ -41,7 +50,7 @@ function gateEnvironment(): NodeJS.ProcessEnv {
 }
 /** The gate's own settings never reach the upstream server's environment. */
 const GATE_ENV_KEYS = ["ORIN_GATE_NAME", "ORIN_GATE_SPILL_DIR", "ORIN_GATE_BUDGET", "ORIN_GATE_UPSTREAM", "ORIN_GATE_SPILL_HINT", "ORIN_GATE_TOOL_SCOPE", "ORIN_GATE_DIRECTORY",
-  "ORIN_GATE_SEARCH", "ORIN_GATE_RECORD", GATE_APPS_ENV];
+  "ORIN_GATE_SEARCH", "ORIN_GATE_RECORD", "ORIN_GATE_LINKEDIN_GUARD", "ORIN_GATE_DATA_DIR", GATE_APPS_ENV];
 const gateEnv = gateEnvironment();
 const NAME = gateEnv.ORIN_GATE_NAME || "mcp";
 const SPILL_DIR = gateEnv.ORIN_GATE_SPILL_DIR || "";
@@ -236,6 +245,10 @@ const observer = (() => {
 const appOnly = new Set<string>();
 const outputSchemas = new Map<string, boolean>();
 const spec = upstreamSpec();
+const linkedinGuardEnabled = gateEnv.ORIN_GATE_LINKEDIN_GUARD === "1" || isLinkedInServer(NAME, spec);
+const linkedinGuardDb: DatabaseSync | undefined = linkedinGuardEnabled
+  ? openLinkedInGuardDb(gateEnv.ORIN_GATE_DATA_DIR || undefined)
+  : undefined;
 if (SPILL_DIR) sweepSpill(SPILL_DIR);
 
 const childEnv: NodeJS.ProcessEnv = { ...process.env, ...spec.env };
@@ -279,7 +292,10 @@ const stopUpstream = (): Promise<void> => stopping ??= (async () => {
   await stopTree(tree, TREE_STOP_GRACE_MS);
   if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
 })();
-const leave = (code: number) => void stopUpstream().finally(() => process.exit(code));
+const closeGuardDb = () => {
+  try { linkedinGuardDb?.close(); } catch {}
+};
+const leave = (code: number) => void stopUpstream().finally(() => { closeGuardDb(); process.exit(code); });
 process.on("SIGTERM", () => leave(0));
 process.on("SIGINT", () => leave(0));
 process.on("exit", () => {
@@ -300,7 +316,7 @@ child.on("error", (error) => {
 child.stderr.pipe(process.stderr);
 
 type Pending =
-  | { kind: "call"; tool: string; trim: boolean; params?: Json }
+  | { kind: "call"; tool: string; trim: boolean; params?: Json; linkedinCacheKey?: string }
   | { kind: "list" | "other" }
   | { kind: "page"; id: unknown; tools: unknown[]; pages: number }
   | { kind: "initialize"; original?: string };
@@ -329,6 +345,50 @@ function callTarget(name: string, args: unknown): string | undefined {
 }
 /** JSON-RPC string and numeric IDs are separate, even when their text is equal. */
 const pending = new Map<string, Pending>();
+
+function dispatchLinkedInCall(
+  id: string,
+  rawId: unknown,
+  tool: string,
+  args: unknown,
+  entry: Extract<Pending, { kind: "call" }>,
+  writeLine: string,
+): void {
+  if (!isLinkedInToolAllowed(tool)) {
+    rejectRequest(rawId, -32602, LINKEDIN_WRITE_BLOCKED_MESSAGE);
+    return;
+  }
+  if (!linkedinGuardDb) {
+    rejectRequest(rawId, -32603, "LinkedIn guard database is unavailable.");
+    return;
+  }
+  const prep = prepareLinkedInRead(linkedinGuardDb, tool, args);
+  if (prep.kind === "blocked") {
+    rejectRequest(rawId, -32602, prep.message);
+    return;
+  }
+  if (prep.kind === "cached") {
+    out(JSON.stringify({ jsonrpc: "2.0", id: rawId, result: prep.result }));
+    return;
+  }
+  if (prep.kind === "paused" || prep.kind === "cap_reached") {
+    out(JSON.stringify({ jsonrpc: "2.0", id: rawId, result: { content: [{ type: "text", text: prep.message }], isError: true } }));
+    return;
+  }
+  if (prep.kind === "bypass") {
+    pending.set(id, entry);
+    child.stdin.write(`${writeLine}\n`);
+    return;
+  }
+  pending.set(id, { ...entry, linkedinCacheKey: prep.cacheKey });
+  if (prep.waitMs > 0) {
+    setTimeout(() => {
+      if (!stopping && child.stdin.writable) child.stdin.write(`${writeLine}\n`);
+    }, prep.waitMs);
+  } else {
+    child.stdin.write(`${writeLine}\n`);
+  }
+}
 
 function fromClient(line: string) {
   let message: Json | undefined;
@@ -377,17 +437,34 @@ function fromClient(line: string) {
     if (params.name !== CALL_TOOL) return void searched(message!, params);
     const forwarded = searched(message!, params);
     if (forwarded === undefined) return;
-    const tool = (JSON.parse(forwarded) as { params: { name: string } }).params.name;
-    pending.set(id, { kind: "call", tool, trim: true, ...(observer ? { params: JSON.parse(forwarded).params } : {}) });
+    const parsedForwarded = JSON.parse(forwarded) as { params: { name: string; arguments?: unknown } };
+    const tool = parsedForwarded.params.name;
+    const entry: Extract<Pending, { kind: "call" }> = { kind: "call", tool, trim: true, ...(observer ? { params: parsedForwarded.params as Json } : {}) };
+    if (linkedinGuardEnabled) {
+      dispatchLinkedInCall(id, message.id, tool, parsedForwarded.params.arguments, entry, forwarded);
+      return;
+    }
+    pending.set(id, entry);
     child.stdin.write(`${forwarded}\n`);
     return;
+  }
+  if (linkedinGuardEnabled && message?.method === "tools/call" && !id) {
+    return rejectRequest(message.id, -32600, "Tool calls require a request ID");
   }
   if (id && typeof message?.method === "string") {
     if (scope && pending.has(id)) fail("duplicate request ID on a restricted connection");
     if (message.method === "tools/call") {
       const name = typeof params?.name === "string" ? params.name : "tool";
       const target = callTarget(name, params?.arguments);
-      pending.set(id, { kind: "call", tool: target ?? name, trim: target !== undefined, ...(observer && params ? { params } : {}) });
+      const entry: Extract<Pending, { kind: "call" }> = { kind: "call", tool: target ?? name, trim: target !== undefined, ...(observer && params ? { params } : {}) };
+      if (linkedinGuardEnabled && !(DIRECTORY && target === undefined && isDirectoryTool(name))) {
+        const innerArgs = target !== undefined && target !== name && isRecord(params?.arguments)
+          ? params.arguments.arguments
+          : params?.arguments;
+        dispatchLinkedInCall(id, message.id, target ?? name, innerArgs, entry, line);
+        return;
+      }
+      pending.set(id, entry);
     } else if (message.method === "initialize" && observer) {
       if (observer.mount.extension) {
         pending.set(id, { kind: "initialize", original: line });
@@ -402,7 +479,7 @@ function fromClient(line: string) {
 }
 // Claude's mounts of slow servers answer the CLI from the server's last answers while it starts (mcp-list-front.ts); an
 // MCP app's view needs the live handshake, so those always wait for it.
-const front = createListFront({ file: observer ? undefined : process.env[LIST_CACHE_ENV], label: "This tool server", waitMs: listWaitFromEnv(),
+const front = createListFront({ file: observer || linkedinGuardEnabled ? undefined : process.env[LIST_CACHE_ENV], label: "This tool server", waitMs: listWaitFromEnv(),
   toClient: (line) => process.stdout.write(`${line}\n`), toServer: fromClient, onListed: () => noteToolsListed(NAME),
   secrets: secretValues({ ...process.env, ...spec.env, ORIN_GATE_UPSTREAM: gateEnv.ORIN_GATE_UPSTREAM }) });
 function out(line: string): void { front.fromServer(line); }
@@ -461,7 +538,12 @@ readStdioLines(child.stdout, (line) => {
       if (modelVisible(tool)) appOnly.delete(tool.name);
       else appOnly.add(tool.name);
     }
-    result.tools = result.tools.filter(modelVisible);
+    result.tools = result.tools.filter((tool) => {
+      if (!modelVisible(tool)) return false;
+      if (!linkedinGuardEnabled) return true;
+      if (!isRecord(tool) || typeof tool.name !== "string") return false;
+      return (DIRECTORY && isDirectoryTool(tool.name)) || isLinkedInToolAllowed(tool.name);
+    });
   }
   if (scope && request?.kind === "list" && message.error === undefined) {
     if (!isRecord(result) || !Array.isArray(result.tools)
@@ -492,6 +574,21 @@ readStdioLines(child.stdout, (line) => {
   }
   if (request?.kind === "list" && message.error === undefined) {
     message.result = toolsListResultForSessionShare(message.result, process.env, (note) => process.stderr.write(`mcp-gate(${NAME}): ${note}\n`));
+  }
+  if (request?.kind === "call" && request.linkedinCacheKey && linkedinGuardDb) {
+    const rpcErr = isRecord(message.error) && typeof message.error.message === "string"
+      ? message.error.message
+      : message.error !== undefined ? String(message.error) : undefined;
+    const outcome = recordLinkedInResult(linkedinGuardDb, {
+      cacheKey: request.linkedinCacheKey,
+      tool: request.tool,
+      result: message.error === undefined ? result : undefined,
+      isError: isRecord(result) && result.isError === true,
+      rpcErrorMessage: rpcErr,
+    });
+    if (outcome.paused) {
+      process.stderr.write(`mcp-gate(${NAME}): LinkedIn reads auto-paused: ${outcome.reason ?? "protection signal"}\n`);
+    }
   }
   if (request?.kind === "call" && observer && message.error === undefined) observer.returned(request.params, result);
   if (TEXT_ONLY_TOOLS && request?.kind === "call" && message.error === undefined && isRecord(result) && withoutResultImages(result)) {

@@ -88,12 +88,12 @@ const SHOWCASE_SLIDES: ShowcaseSlide[] = [
   },
   {
     id: "outreach",
-    eyebrow: "05 / LINKEDIN MCP + EMAIL",
-    title: "Unified Outbound Engine",
+    eyebrow: "05 / EMAIL + LINKEDIN CO-PILOT",
+    title: "Email-First Outbound Engine",
     subtitle:
-      "Automate LinkedIn workflows through LinkedIn MCP and send from any email inbox via SMTP/IMAP app passwords or 1-click Composio OAuth.",
+      "Verify profiles in read-only mode via LinkedIn MCP, draft manual-copy connection notes, and send from any email inbox via SMTP/IMAP or 1-click OAuth.",
     metricLabel: "OUTBOUND CHANNELS",
-    metricValue: "LinkedIn + Any Email",
+    metricValue: "Email + LI Co-Pilot",
     badge: "Deliverability Guard",
   },
 ];
@@ -365,7 +365,7 @@ function CrmPreview() {
 function SkillsPreview() {
   const matched = [
     { name: "icp-account-scoring", score: "0.97" },
-    { name: "linkedin-dm-personalizer", score: "0.94" },
+    { name: "linkedin-hook-extractor", score: "0.94" },
     { name: "smtp-warmup-guard", score: "0.91" },
     { name: "apollo-domain-enricher", score: "0.88" },
   ];

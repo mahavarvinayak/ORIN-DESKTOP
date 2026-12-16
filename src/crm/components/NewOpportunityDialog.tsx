@@ -148,36 +148,43 @@ export function NewOpportunityDialog({
                 ))}
               </select>
             </label>
-            <label className="block">
-              <span className="text-[13px] font-medium text-ink">Source</span>
-              <input
-                value={source}
-                onChange={(event) => setSource(event.target.value)}
-                placeholder="inbound, referral, event…"
-                className={FIELD_CLASS}
-              />
-            </label>
-            <label className="block">
-              <span className="text-[13px] font-medium text-ink">Value</span>
-              <input
-                value={value}
-                onChange={(event) => setValue(event.target.value)}
-                inputMode="decimal"
-                placeholder="18000"
-                className={FIELD_CLASS}
-              />
-            </label>
           </div>
           <label className="block">
-            <span className="text-[13px] font-medium text-ink">Proof hook</span>
+            <span className="text-[13px] font-medium text-ink">Why now</span>
             <textarea
               value={proofHook}
               onChange={(event) => setProofHook(event.target.value)}
               rows={3}
-              placeholder="The one detail that makes this outreach worth answering."
+              placeholder="The buying signal or reason to reach out right now."
               className={FIELD_CLASS}
             />
           </label>
+          <details className="rounded-lg border border-hairline bg-inset/60 px-3 py-2">
+            <summary className="cursor-pointer select-none text-[12px] font-medium text-ink-secondary hover:text-ink">
+              Optional fields (source, value)
+            </summary>
+            <div className="mt-2.5 grid gap-3 min-[520px]:grid-cols-2">
+              <label className="block">
+                <span className="text-[12px] font-medium text-ink">Source</span>
+                <input
+                  value={source}
+                  onChange={(event) => setSource(event.target.value)}
+                  placeholder="research, referral, event…"
+                  className={FIELD_CLASS}
+                />
+              </label>
+              <label className="block">
+                <span className="text-[12px] font-medium text-ink">Value</span>
+                <input
+                  value={value}
+                  onChange={(event) => setValue(event.target.value)}
+                  inputMode="decimal"
+                  placeholder="18000"
+                  className={FIELD_CLASS}
+                />
+              </label>
+            </div>
+          </details>
 
           <MutationNotice toast={create.toast} />
 

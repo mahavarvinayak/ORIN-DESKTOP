@@ -25,6 +25,21 @@ export interface CrmService {
 
 let service: CrmService | null = null;
 
+/** Adds a column only when it does not already exist, keeping upgrades idempotent. */
+export function ensureCrmColumn(db: DatabaseSync, table: string, column: string, definition: string): void {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>;
+  if (rows.some((row) => row.name === column)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+/** Ensures migration 005's additive columns exist on companies and people. */
+export function applyLinkedInCopilotColumns(db: DatabaseSync): void {
+  ensureCrmColumn(db, "companies", "linkedin_url", "TEXT NOT NULL DEFAULT ''");
+  ensureCrmColumn(db, "people", "connection_note", "TEXT NOT NULL DEFAULT ''");
+  ensureCrmColumn(db, "people", "followup_dm", "TEXT NOT NULL DEFAULT ''");
+  ensureCrmColumn(db, "people", "linkedin_opened_at", "TEXT");
+}
+
 /** Opens `<DATA_DIR>/crm.sqlite` (creating it and its folder) and applies the schema and migrations; later calls return the same handle. */
 export function getCrmService(): CrmService {
   if (service !== null) return service;
@@ -33,6 +48,8 @@ export function getCrmService(): CrmService {
   applyCrmSchema(db, readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
   applyCrmSchema(db, readFileSync(new URL("./migrations/002_outbox.sql", import.meta.url), "utf8"));
   applyCrmSchema(db, readFileSync(new URL("./migrations/004_saved_views.sql", import.meta.url), "utf8"));
+  applyCrmSchema(db, readFileSync(new URL("./migrations/005_linkedin_copilot.sql", import.meta.url), "utf8"));
+  applyLinkedInCopilotColumns(db);
   service = {
     db,
     repositories: createCrmRepositories(db),

@@ -20,6 +20,7 @@ import { cn } from "@/lib/cn";
 import { copyText } from "@/lib/copy-text";
 import { openExternalLink } from "@/lib/app-links";
 import { crmClient } from "@/crm/api/client";
+import { LinkedInGuardCard } from "@/crm/components/LinkedInGuardCard";
 import type { ConnectionView } from "@/crm/types";
 import { AboutMeSettings } from "../../AboutMeSettings";
 import { ChatTextSizeRow, ChatWidthRow, FontRow, SidebarToolsLayoutRow, UsageIndicatorRow } from "../../AppearanceSelectRows";
@@ -147,7 +148,7 @@ export function OrinEmailLinkedInPage() {
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-2">
         <p className="text-[12.5px] text-ink-secondary">
-          Connect your outbound Email and LinkedIn accounts. Managed OAuth runs securely through ORIN Cloud Broker.
+          Connect your outbound Email accounts and an optional LinkedIn session (read-only). Managed OAuth runs securely through ORIN Cloud Broker.
         </p>
         <button
           type="button"
@@ -224,14 +225,14 @@ export function OrinEmailLinkedInPage() {
       </SettingsGroup>
 
       {/* 3. LinkedIn (Local MCP Session) */}
-      <SettingsGroup label="LinkedIn" block="linkedin-mcp">
+      <SettingsGroup label="LinkedIn (Read-Only · Optional)" block="linkedin-mcp">
         <SettingsRows>
           <SettingRow
             title="LinkedIn Account"
             subtitle={
               liConnected
                 ? "Connected via local LinkedIn MCP"
-                : "Sign in locally to enable LinkedIn prospecting, profile research, and outreach"
+                : "Sign in locally for read-only profile verification, posts, and jobs. Automated sending is disabled in v1."
             }
           >
             <div className="flex flex-wrap items-center gap-2">
@@ -279,6 +280,9 @@ export function OrinEmailLinkedInPage() {
             </div>
           </SettingRow>
         </SettingsRows>
+        <div className="mt-3">
+          <LinkedInGuardCard compact />
+        </div>
       </SettingsGroup>
     </div>
   );

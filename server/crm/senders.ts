@@ -14,6 +14,7 @@ import {
   type SendInput,
 } from "../email/client.ts";
 import type { EmailAccount } from "../email/store.ts";
+import { LINKEDIN_SEND_DISABLED_MESSAGE } from "../linkedin-guard.ts";
 import type { SendRequest, Sender, SenderReply } from "./send.ts";
 
 type JsonValue =
@@ -230,21 +231,10 @@ export interface LinkedInSenderDeps {
  * explicit "allow" the message is refused, so a missing approval service can
  * only stop a send, never permit one.
  */
-export function createLinkedInSender(deps: LinkedInSenderDeps): Sender {
+export function createLinkedInSender(_deps: LinkedInSenderDeps): Sender {
   return {
-    async send(request: SendRequest): Promise<SenderReply> {
-      const approval = await deps.approval(request);
-      if (approval !== "allow") {
-        return {
-          outcome: "rejected",
-          error:
-            approval === "deny"
-              ? "The outbound approval was denied."
-              : "LinkedIn sending needs an outbound approval, and none is available here.",
-        };
-      }
-      const sent = await deps.send(request);
-      return { outcome: "accepted", providerMsgId: sent.providerMsgId };
+    async send(): Promise<SenderReply> {
+      return { outcome: "rejected", error: LINKEDIN_SEND_DISABLED_MESSAGE };
     },
   };
 }

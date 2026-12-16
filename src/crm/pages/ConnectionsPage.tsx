@@ -18,7 +18,7 @@ import type { ConnectionKind, ConnectionNeed, ConnectionView } from "../types";
 
 const KIND_LABELS: Record<ConnectionKind, string> = {
   mail: "Mail",
-  linkedin: "LinkedIn",
+  linkedin: "LinkedIn (Read-Only)",
 };
 
 function needText(need: ConnectionNeed): string {
@@ -189,7 +189,7 @@ export function ConnectionsPage() {
     <div className="flex min-h-0 flex-col">
       <PageHeader
         title="Connections"
-        description="The mailbox and LinkedIn account ORIN uses to send outreach."
+        description="Connect your mailbox for email outreach and LinkedIn (optional, read-only) for profile research."
       />
 
       <div className="p-4 min-[1100px]:p-6">
@@ -200,7 +200,7 @@ export function ConnectionsPage() {
         ) : connections.length === 0 ? (
           <EmptyState
             title="No connections yet"
-            description="Connect a mailbox or LinkedIn account to start sending outreach."
+            description="Connect a mailbox to send emails, or optionally link LinkedIn for read-only profile research."
           />
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 min-[1440px]:grid-cols-3">

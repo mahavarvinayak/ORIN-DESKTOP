@@ -10,6 +10,7 @@ import { EmptyState } from "../components/EmptyState";
 import { ErrorState } from "../components/ErrorState";
 import { ExportCsvButton } from "../components/ExportCsvButton";
 import { FilterBar } from "../components/FilterBar";
+import { ExternalLinkPill, LinkedInCoPilotPanel } from "../components/LinkedInCoPilotPanel";
 import { LoadingBlock } from "../components/LoadingBlock";
 import { MutationNotice } from "../components/MutationNotice";
 import { NewOpportunityDialog } from "../components/NewOpportunityDialog";
@@ -20,9 +21,8 @@ import { StatusBadge } from "../components/StatusBadge";
 import { useCrmList } from "../hooks/useCrmList";
 import { useCrmMutation } from "../hooks/useCrmMutation";
 import { withDemoFallback } from "../lib/demo";
-import { formatCurrency, formatRelativeTime } from "../lib/format";
 import { sampleCompanies, sampleOpportunities, samplePeople } from "../lib/fixtures";
-import { FOCUS_RING, MOTION_HOVER, TAG } from "../lib/ui";
+import { FOCUS_RING, MOTION_HOVER } from "../lib/ui";
 import {
   OPPORTUNITY_STAGES,
   type MessageDto,
@@ -31,6 +31,14 @@ import {
 } from "../types";
 
 type OpportunityView = "table" | "board";
+
+const CORE_STAGES: readonly OpportunityStage[] = [
+  "SIGNAL",
+  "VERIFIED",
+  "DRAFT_READY",
+  "SENT",
+  "REPLIED",
+];
 
 interface StageChange {
   id: string;
@@ -46,6 +54,7 @@ export function OpportunitiesPage() {
   const people = withDemoFallback(personList.items, samplePeople);
 
   const [view, setView] = useState<OpportunityView>("table");
+  const [showAllStages, setShowAllStages] = useState(false);
   const [search, setSearch] = useState("");
   const [sources, setSources] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -127,6 +136,12 @@ export function OpportunitiesPage() {
   }, [opportunities, search, sources, companyById, personById]);
 
   const selected = opportunities.find((opportunity) => opportunity.id === selectedId) ?? null;
+  const selectedPerson = selected?.person_id ? (personById.get(selected.person_id) ?? null) : null;
+  const selectedCompany = selected?.company_id
+    ? (companyById.get(selected.company_id) ?? null)
+    : selectedPerson?.company_id
+      ? (companyById.get(selectedPerson.company_id) ?? null)
+      : null;
 
   const columns: readonly DataTableColumn<OpportunityDto>[] = [
     {
@@ -147,40 +162,33 @@ export function OpportunitiesPage() {
       cell: (opportunity) => <StatusBadge status={opportunity.stage} />,
     },
     {
+      id: "whyNow",
+      header: "Why now",
+      cell: (opportunity) => (
+        <p className="max-w-[38ch] truncate text-ink-secondary" title={opportunity.proof_hook || undefined}>
+          {opportunity.proof_hook || "-"}
+        </p>
+      ),
+    },
+    {
       id: "icp",
       header: "ICP",
       align: "end",
       sortValue: (opportunity) => opportunity.icp_score,
-      cell: (opportunity) => <span className="font-medium text-ink">{opportunity.icp_score}</span>,
+      cell: (opportunity) => <span className="font-medium text-ink tabular-nums">{opportunity.icp_score}</span>,
     },
     {
-      id: "value",
-      header: "Value",
+      id: "links",
+      header: "LinkedIn",
       align: "end",
-      sortValue: (opportunity) => Number.parseFloat(opportunity.value) || 0,
-      cell: (opportunity) => (
-        <span className="text-ink-secondary">{formatCurrency(opportunity.value)}</span>
-      ),
-    },
-    {
-      id: "source",
-      header: "Source",
-      cell: (opportunity) => <span className={TAG}>{opportunity.source}</span>,
-    },
-    {
-      id: "updated",
-      header: "Updated",
-      align: "end",
-      sortValue: (opportunity) => opportunity.updated_at,
-      cell: (opportunity) => (
-        <time
-          dateTime={opportunity.updated_at}
-          title={opportunity.updated_at}
-          className="text-[12px] text-ink-tertiary"
-        >
-          {formatRelativeTime(opportunity.updated_at)}
-        </time>
-      ),
+      cell: (opportunity) => {
+        const person = opportunity.person_id ? personById.get(opportunity.person_id) : undefined;
+        return person?.linkedin_url?.trim() ? (
+          <ExternalLinkPill url={person.linkedin_url} label="Profile" variant="linkedin" />
+        ) : (
+          <span className="text-ink-tertiary">-</span>
+        );
+      },
     },
   ];
 
@@ -203,9 +211,29 @@ export function OpportunitiesPage() {
     { id: "board", label: "Board", icon: Columns3 },
   ];
 
+  const visibleStages = showAllStages ? OPPORTUNITY_STAGES : CORE_STAGES;
+  const hiddenStageCount = showAllStages
+    ? 0
+    : rows.filter((opportunity) => !CORE_STAGES.includes(opportunity.stage)).length;
+
   const boardColumns = (
-    <div className="flex gap-3 overflow-x-auto pb-2">
-      {OPPORTUNITY_STAGES.map((stage) => {
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-tertiary">
+        <span>
+          {showAllStages
+            ? "Showing all 9 stages"
+            : `Showing 5 core stages${hiddenStageCount > 0 ? ` (${hiddenStageCount} in hidden stages)` : ""}`}
+        </span>
+        <button
+          type="button"
+          className="ui-button ui-button-sm"
+          onClick={() => setShowAllStages((prev) => !prev)}
+        >
+          {showAllStages ? "Show 5 core stages" : "Show all 9 stages"}
+        </button>
+      </div>
+      <div className="flex gap-3 overflow-x-auto pb-2">
+      {visibleStages.map((stage) => {
         const stageRows = rows.filter((opportunity) => opportunity.stage === stage);
         return (
           <section
@@ -225,8 +253,9 @@ export function OpportunitiesPage() {
                 stageRows.map((opportunity) => (
                   <article
                     key={opportunity.id}
+                    onClick={() => setSelectedId(opportunity.id)}
                     className={cn(
-                      "rounded-lg border border-hairline bg-inset p-3",
+                      "cursor-pointer rounded-lg border border-hairline bg-inset p-3",
                       MOTION_HOVER,
                       "hover:border-ink/[0.14]",
                     )}
@@ -249,9 +278,9 @@ export function OpportunitiesPage() {
                         }
                       />
                     </div>
-                    <p className="mt-2 flex items-center justify-between text-[12px] text-ink-tertiary">
-                      <span>{formatCurrency(opportunity.value)}</span>
-                      <span>ICP {opportunity.icp_score}</span>
+                    <p className="mt-2 flex items-center justify-between gap-2 text-[12px] text-ink-tertiary">
+                      <span className="truncate">{opportunity.proof_hook || "No signal note"}</span>
+                      <span className="shrink-0 tabular-nums">ICP {opportunity.icp_score}</span>
                     </p>
                   </article>
                 ))
@@ -260,6 +289,7 @@ export function OpportunitiesPage() {
           </section>
         );
       })}
+      </div>
     </div>
   );
 
@@ -300,7 +330,7 @@ export function OpportunitiesPage() {
                 );
               })}
             </div>
-            <ExportCsvButton object="opportunities" />
+            <ExportCsvButton object="leads" />
             <button
               type="button"
               className="ui-button ui-button-sm"
@@ -345,7 +375,7 @@ export function OpportunitiesPage() {
                   Clear filters
                 </button>
               }
-              initialSort={{ columnId: "updated", direction: "desc" }}
+              initialSort={{ columnId: "icp", direction: "desc" }}
               busyRowIds={
                 selectedId && (stageChange.pending || remove.pending)
                   ? new Set([selectedId])
@@ -436,6 +466,17 @@ export function OpportunitiesPage() {
               ) : null}
               <MutationNotice toast={remove.toast} />
             </>
+          }
+          details={
+            selectedPerson ? (
+              <LinkedInCoPilotPanel
+                person={selectedPerson}
+                company={selectedCompany}
+                onPersonUpdated={(updated) =>
+                  personList.patch((items) => items.map((item) => (item.id === updated.id ? updated : item)))
+                }
+              />
+            ) : null
           }
         />
 

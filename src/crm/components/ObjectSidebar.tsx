@@ -67,6 +67,10 @@ export const CRM_ROUTE_LINKS: readonly CrmRouteNavItem[] = [
   { path: "/crm/activities", label: "Activities", icon: Activity },
 ];
 
+/** Trimmed from the default v1 sidebar to keep navigation focused (routes remain reachable directly). */
+const HIDDEN_OBJECT_IDS: ReadonlySet<CrmObjectId> = new Set(["tasks", "analytics"]);
+const HIDDEN_ROUTE_PATHS: ReadonlySet<string> = new Set(["/crm/activities"]);
+
 export interface SavedView {
   id: string;
   label: string;
@@ -119,6 +123,8 @@ export function ObjectSidebar({
 }: ObjectSidebarProps) {
   const currentPath =
     activePath ?? (typeof window === "undefined" ? "" : window.location.pathname);
+  const visibleItems = items.filter((item) => !HIDDEN_OBJECT_IDS.has(item.id));
+  const visibleRouteLinks = CRM_ROUTE_LINKS.filter((item) => !HIDDEN_ROUTE_PATHS.has(item.path));
 
   const navigate = (path: string) => {
     if (onNavigate) {
@@ -138,7 +144,7 @@ export function ObjectSidebar({
 
       <nav aria-label="CRM objects" className="px-2">
         <ul className="space-y-0.5">
-          {items.map((item) => {
+          {visibleItems.map((item) => {
             const Icon = item.icon;
             const active = item.id === activeId;
             return (
@@ -166,7 +172,7 @@ export function ObjectSidebar({
               </li>
             );
           })}
-          {CRM_ROUTE_LINKS.map((item) => {
+          {visibleRouteLinks.map((item) => {
             const Icon = item.icon;
             const active = item.path === currentPath;
             return (
@@ -192,14 +198,12 @@ export function ObjectSidebar({
         </ul>
       </nav>
 
-      <div className="mt-4 border-t border-hairline px-2 pt-3">
-        <div className="flex items-center justify-between px-1 pb-1">
-          <h2 className="text-[11px] font-medium text-ink-tertiary">Saved views</h2>
-          <Bookmark size={12} aria-hidden="true" className="text-ink-tertiary" />
-        </div>
-        {savedViews.length === 0 ? (
-          <p className="px-1 py-1 text-[12px] text-ink-tertiary">No saved views yet.</p>
-        ) : (
+      {savedViews.length > 0 ? (
+        <div className="mt-4 border-t border-hairline px-2 pt-3">
+          <div className="flex items-center justify-between px-1 pb-1">
+            <h2 className="text-[11px] font-medium text-ink-tertiary">Saved views</h2>
+            <Bookmark size={12} aria-hidden="true" className="text-ink-tertiary" />
+          </div>
           <ul aria-label="Saved views" className="space-y-0.5">
             {savedViews.map((view) => {
               const active = view.id === activeViewId;
@@ -223,8 +227,8 @@ export function ObjectSidebar({
               );
             })}
           </ul>
-        )}
-      </div>
+        </div>
+      ) : null}
 
       {footer ? <div className="mt-auto border-t border-hairline p-3">{footer}</div> : null}
     </div>

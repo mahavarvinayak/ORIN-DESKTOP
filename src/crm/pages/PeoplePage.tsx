@@ -8,6 +8,7 @@ import { DataTable, type DataTableColumn } from "../components/DataTable";
 import { ExportCsvButton } from "../components/ExportCsvButton";
 import { FilterBar } from "../components/FilterBar";
 import { ImportCsvDialog } from "../components/ImportCsvDialog";
+import { CopyAndOpenButton, ExternalLinkPill, LinkedInCoPilotPanel } from "../components/LinkedInCoPilotPanel";
 import { MutationNotice } from "../components/MutationNotice";
 import { PageHeader } from "../components/PageHeader";
 import { RecordPanel } from "../components/RecordPanel";
@@ -15,7 +16,6 @@ import { StatusBadge } from "../components/StatusBadge";
 import { useCrmList } from "../hooks/useCrmList";
 import { useCrmMutation } from "../hooks/useCrmMutation";
 import { withDemoFallback } from "../lib/demo";
-import { formatRelativeTime } from "../lib/format";
 import { sampleCompanies, samplePeople } from "../lib/fixtures";
 import { humanizeStatus } from "../lib/statusTones";
 import type { PersonDto } from "../types";
@@ -116,39 +116,75 @@ export function PeoplePage() {
       id: "company",
       header: "Company",
       sortValue: (person) => companyName(person),
-      cell: (person) => <span className="text-ink-secondary">{companyName(person)}</span>,
+      cell: (person) => {
+        const company = person.company_id ? companyById.get(person.company_id) : undefined;
+        return (
+          <div className="flex min-w-0 flex-col items-start gap-1">
+            <span className="truncate text-ink-secondary">{company?.name ?? "Unassigned"}</span>
+            {company?.domain ? <ExternalLinkPill url={company.domain} variant="website" /> : null}
+          </div>
+        );
+      },
     },
     {
       id: "email",
       header: "Email",
       cell: (person) => (
         <div className="flex flex-col items-start gap-1">
-          <span className="truncate text-[12px] text-ink">{person.email}</span>
-          <StatusBadge
-            status={person.email_status}
-            label={humanizeStatus(person.email_status)}
-          />
+          <span className="truncate text-[12px] text-ink">{person.email || "-"}</span>
+          {person.email ? (
+            <StatusBadge
+              status={person.email_status}
+              label={humanizeStatus(person.email_status)}
+            />
+          ) : null}
         </div>
       ),
     },
     {
-      id: "location",
-      header: "Location",
-      cell: (person) => <span className="text-ink-secondary">{person.location}</span>,
+      id: "links",
+      header: "Links",
+      cell: (person) => {
+        const company = person.company_id ? companyById.get(person.company_id) : undefined;
+        const hasPersonLi = Boolean(person.linkedin_url?.trim());
+        const hasCoLi = Boolean(company?.linkedin_url?.trim());
+        if (!hasPersonLi && !hasCoLi) return <span className="text-ink-tertiary">-</span>;
+        return (
+          <div className="flex flex-wrap items-center gap-1">
+            <ExternalLinkPill url={person.linkedin_url} label="Profile" variant="linkedin" />
+            <ExternalLinkPill url={company?.linkedin_url} label="Company" variant="linkedin" />
+          </div>
+        );
+      },
     },
     {
-      id: "updated",
-      header: "Updated",
+      id: "copilot",
+      header: "LinkedIn note",
       align: "end",
-      sortValue: (person) => person.updated_at,
       cell: (person) => (
-        <time
-          dateTime={person.updated_at}
-          title={person.updated_at}
-          className="text-[12px] text-ink-tertiary"
-        >
-          {formatRelativeTime(person.updated_at)}
-        </time>
+        <div className="flex items-center justify-end gap-2">
+          {person.connection_note?.trim() ? (
+            <span
+              className="hidden max-w-[160px] truncate text-[11.5px] text-ink-tertiary min-[1320px]:inline"
+              title={person.connection_note}
+            >
+              {person.connection_note}
+            </span>
+          ) : null}
+          {person.linkedin_opened_at ? (
+            <span className="size-1.5 shrink-0 rounded-full bg-success" title="LinkedIn profile opened" />
+          ) : null}
+          <CopyAndOpenButton
+            person={person}
+            compact
+            onUpdated={(updated) =>
+              list.patch((items) => items.map((item) => (item.id === updated.id ? updated : item)))
+            }
+          />
+          {!person.linkedin_url?.trim() && !person.connection_note?.trim() ? (
+            <span className="text-ink-tertiary">-</span>
+          ) : null}
+        </div>
       ),
     },
   ];
@@ -174,7 +210,7 @@ export function PeoplePage() {
         description="Contacts, their deliverability and where they work."
         actions={
           <>
-            <ExportCsvButton object="people" />
+            <ExportCsvButton object="leads" />
             <button
               type="button"
               className="ui-button ui-button-sm"
@@ -226,7 +262,7 @@ export function PeoplePage() {
                 Show everyone
               </button>
             }
-            initialSort={{ columnId: "updated", direction: "desc" }}
+            initialSort={{ columnId: "name", direction: "asc" }}
             busyRowIds={remove.pending && selectedId ? new Set([selectedId]) : undefined}
             className="rounded-none border-0"
           />
@@ -251,6 +287,17 @@ export function PeoplePage() {
             ) : null
           }
           notice={<MutationNotice toast={remove.toast} />}
+          details={
+            selected ? (
+              <LinkedInCoPilotPanel
+                person={selected}
+                company={selected.company_id ? companyById.get(selected.company_id) : null}
+                onPersonUpdated={(updated) =>
+                  list.patch((items) => items.map((item) => (item.id === updated.id ? updated : item)))
+                }
+              />
+            ) : null
+          }
         />
 
         <ImportCsvDialog
@@ -313,10 +360,10 @@ export function PeoplePage() {
             <label htmlFor="crm-person-linkedin" className="text-[12px] font-medium text-ink">LinkedIn URL</label>
             <input
               id="crm-person-linkedin"
-              type="url"
+              type="text"
               value={newLinkedin}
               onChange={(e) => setNewLinkedin(e.target.value)}
-              placeholder="https://linkedin.com/in/aarav"
+              placeholder="linkedin profile URL"
               className={CRM_INPUT_CLASS}
             />
           </div>

@@ -38,10 +38,18 @@ import {
   type ConnectionProbes,
   type MailOAuthDeps,
 } from "../crm/connections.ts";
-import { exportCrmCsv } from "../crm/export.ts";
+import { exportCrmCsv, exportCrmTsv, exportLeadsCsv, exportLeadsTsv } from "../crm/export.ts";
 import { importCrmCsv, importOptionsFrom, isImportObject } from "../crm/import.ts";
 import { runInboundSyncNow } from "../crm/inbound-loop.ts";
-import { createLinkedInHost, type LinkedInMcpHost } from "../crm/linkedin-host.ts";
+import type { LinkedInMcpHost } from "../crm/linkedin-host.ts";
+import {
+  LINKEDIN_MAX_DAILY_CAP,
+  LINKEDIN_MIN_DAILY_CAP,
+  LINKEDIN_SEND_DISABLED_MESSAGE,
+  getLinkedInGuardStatus,
+  resumeLinkedInGuard,
+  setLinkedInDailyCap,
+} from "../linkedin-guard.ts";
 import type { ReconcileResolution } from "../crm/outbox.ts";
 import type { CrmRepositories, EntityRepository } from "../crm/repositories.ts";
 import { CrmScheduler } from "../crm/scheduler.ts";
@@ -491,8 +499,8 @@ export interface CrmRouteHosts {
  * outbound approval; this route process has neither by default, so the provider
  * stays absent (NO_SENDER) rather than sending around either.
  */
-function crmScheduler(hosts: CrmRouteHosts = {}): CrmScheduler {
-  if (scheduler !== null && hosts.linkedin === undefined) return scheduler;
+function crmScheduler(_hosts: CrmRouteHosts = {}): CrmScheduler {
+  if (scheduler !== null) return scheduler;
 
   const crm = getCrmService();
   const mailstore = new EmailStore(DATA_DIR);
@@ -535,18 +543,7 @@ function crmScheduler(hosts: CrmRouteHosts = {}): CrmScheduler {
         ),
     });
   }
-  if (hosts.linkedin !== undefined) {
-    const linkedin = hosts.linkedin;
-    senders.linkedin = createLinkedInHost({
-      mcp: linkedin.mcp,
-      approval: linkedin.approval,
-      message: (request) => {
-        if (request.personId === null) return null;
-        const recipient = crm.repositories.people.get(request.personId)?.linkedin_url ?? "";
-        return recipient === "" ? null : { recipient, text: request.body };
-      },
-    });
-  }
+  // LinkedIn automated sending is intentionally not wired in ORIN v1 (read-only co-pilot).
   const built = new CrmScheduler({
     db: crm.db,
     send: {
@@ -558,7 +555,7 @@ function crmScheduler(hosts: CrmRouteHosts = {}): CrmScheduler {
     },
     caps: new CapsGate(crm.repositories.settings),
   });
-  if (hosts.linkedin === undefined) scheduler = built;
+  scheduler = built;
   return built;
 }
 
@@ -636,7 +633,8 @@ function queueOutbox(crm: CrmService, messageId: string): string {
     return crm.outbox.get(messageId)?.state ?? existing.state;
   }
   const message = crm.repositories.messages.get(messageId);
-  const provider = message?.channel === "LINKEDIN" ? "linkedin" : "smtp";
+  if (message?.channel === "LINKEDIN") return "DISABLED";
+  const provider = "smtp";
   const at = new Date().toISOString();
   crm.db
     .prepare(
@@ -795,18 +793,43 @@ const handleCrm = async (
     return result.ok ? json(res, 200, result.report) : json(res, 400, { error: result.error });
   }
 
+  if (object === "linkedin-guard") {
+    if (action !== undefined) return json(res, 404, { error: "not found" });
+    if (id === undefined) {
+      if (method === "GET") return json(res, 200, getLinkedInGuardStatus(crm.db));
+      if (method !== "PUT" && method !== "PATCH") return json(res, 405, { error: "method not allowed" });
+      const parsed = await parseJsonObject(req, readBody);
+      if (!parsed.ok) return json(res, parsed.status, { error: parsed.error });
+      const rawCap = parsed.value.dailyCap ?? parsed.value.daily_cap;
+      const updated = setLinkedInDailyCap(crm.db, rawCap);
+      if (updated === null) {
+        return json(res, 400, { error: `dailyCap must be an integer between ${LINKEDIN_MIN_DAILY_CAP} and ${LINKEDIN_MAX_DAILY_CAP}` });
+      }
+      return json(res, 200, updated);
+    }
+    if (id === "resume") {
+      if (method !== "POST") return json(res, 405, { error: "method not allowed" });
+      return json(res, 200, resumeLinkedInGuard(crm.db));
+    }
+    return json(res, 404, { error: "not found" });
+  }
+
   if (object === "export") {
     if (id !== undefined || action !== undefined) return json(res, 404, { error: "not found" });
     if (method !== "GET") return json(res, 405, { error: "method not allowed" });
     const target = url.searchParams.get("object") ?? "";
-    if (!isCrmObject(target)) return json(res, 400, { error: "unknown CRM object" });
-    const csv = exportCrmCsv(target, repositories);
+    const format = (url.searchParams.get("format") ?? "csv").toLowerCase();
+    if (format !== "csv" && format !== "tsv") return json(res, 400, { error: "unknown export format" });
+    if (target !== "leads" && !isCrmObject(target)) return json(res, 400, { error: "unknown CRM object" });
+    const payload = target === "leads"
+      ? (format === "tsv" ? exportLeadsTsv(repositories) : exportLeadsCsv(repositories))
+      : (format === "tsv" ? exportCrmTsv(target, repositories) : exportCrmCsv(target, repositories));
     res.writeHead(200, {
-      "content-type": "text/csv; charset=utf-8",
-      "content-length": String(Buffer.byteLength(csv, "utf8")),
-      "content-disposition": `attachment; filename="crm-${target}.csv"`,
+      "content-type": format === "tsv" ? "text/tab-separated-values; charset=utf-8" : "text/csv; charset=utf-8",
+      "content-length": String(Buffer.byteLength(payload, "utf8")),
+      "content-disposition": `attachment; filename="crm-${target}.${format}"`,
     });
-    res.end(csv);
+    res.end(payload);
     return;
   }
 
@@ -906,6 +929,8 @@ const handleCrm = async (
     if (action === "request-approval") {
       if (method !== "POST") return json(res, 405, { error: "method not allowed" });
       if (id === undefined) return json(res, 404, { error: "not found" });
+      const draft = repositories.messages.get(id);
+      if (draft?.channel === "LINKEDIN") return json(res, 409, { error: LINKEDIN_SEND_DISABLED_MESSAGE });
       const host = approvalHostFor(hosts);
       if (host === null) return json(res, 503, { error: "approval service is not available" });
       const requested = requestApproval(id, approvalDeps(crm, host));
@@ -932,6 +957,7 @@ const handleCrm = async (
     if (message === null) return json(res, 404, { error: "not found" });
 
     if (action === "approve") {
+      if (message.channel === "LINKEDIN") return json(res, 409, { error: LINKEDIN_SEND_DISABLED_MESSAGE });
       if (!APPROVE_FROM.has(message.status)) {
         return json(res, 409, { error: `cannot approve a ${message.status} message` });
       }
@@ -952,6 +978,7 @@ const handleCrm = async (
       return json(res, 200, updated);
     }
     if (action === "send") {
+      if (message.channel === "LINKEDIN") return json(res, 409, { error: LINKEDIN_SEND_DISABLED_MESSAGE });
       const record = crm.outbox.get(id);
       if (record?.state === "SENDING") {
         return json(res, 409, { error: "a send is already in progress" });
@@ -964,6 +991,7 @@ const handleCrm = async (
       return json(res, 200, { state });
     }
 
+    if (message.channel === "LINKEDIN") return json(res, 409, { error: LINKEDIN_SEND_DISABLED_MESSAGE });
     const record = crm.outbox.get(id);
     if (record === null) return json(res, 404, { error: "not found" });
     if (record.state !== "FAILED" || record.outcome_known !== 1) {

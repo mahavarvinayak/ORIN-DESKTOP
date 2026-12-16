@@ -62,6 +62,7 @@ export interface CompanyRow {
   id: string;
   name: string;
   domain: string;
+  linkedin_url: string;
   size: string;
   summary: string;
   /** JSON array of strings. */
@@ -78,6 +79,9 @@ export interface PersonRow {
   email: string;
   email_status: EmailStatus;
   linkedin_url: string;
+  connection_note: string;
+  followup_dm: string;
+  linkedin_opened_at: IsoTimestamp | null;
   location: string;
   created_at: IsoTimestamp;
   updated_at: IsoTimestamp;

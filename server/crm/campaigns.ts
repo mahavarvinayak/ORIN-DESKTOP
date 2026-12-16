@@ -336,8 +336,8 @@ function nextSendAt(campaign: CampaignRow, deps: CampaignDeps, now: Date): strin
   return new Date(at).toISOString();
 }
 
-function providerFor(message: MessageRow): string {
-  return message.channel === "LINKEDIN" ? "linkedin" : "smtp";
+function providerFor(_message: MessageRow): string {
+  return "smtp";
 }
 
 function outboxHas(db: DatabaseSync, messageId: string): boolean {
@@ -354,6 +354,7 @@ function enqueueSend(
   scheduledAt: string,
   now: Date,
 ): boolean {
+  if (message.channel === "LINKEDIN") return false;
   const at = now.toISOString();
   const result = db
     .prepare(

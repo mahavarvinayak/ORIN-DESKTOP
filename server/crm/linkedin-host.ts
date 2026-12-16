@@ -6,6 +6,7 @@
 // UNKNOWN rather than guessing whether the message went out.
 
 import type { SendRequest, Sender, SenderReply } from "./send.ts";
+import { LINKEDIN_SEND_DISABLED_MESSAGE } from "../linkedin-guard.ts";
 import type { LinkedInApproval } from "./senders.ts";
 
 /** One tool the LinkedIn MCP server exposes. */
@@ -47,10 +48,6 @@ export interface LinkedInHostDeps {
   readonly message: (request: SendRequest) => LinkedInMessage | null;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function normalized(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]/gu, "");
 }
@@ -70,107 +67,14 @@ export function resolveSendTool(tools: readonly LinkedInMcpTool[]): string | nul
   return candidates.length === 1 ? candidates[0]!.name : null;
 }
 
-const PROVIDER_ID_KEYS = ["messageId", "message_id", "threadId", "thread_id", "responseId", "response_id", "id"] as const;
-
-/** The provider's message id anywhere in an answer, or null when it carries none. */
-function providerId(value: unknown): string | null {
-  if (typeof value === "string") {
-    const text = value.trim();
-    if (!text.startsWith("{") && !text.startsWith("[")) return null;
-    try {
-      return providerId(JSON.parse(text));
-    } catch {
-      return null;
-    }
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const id = providerId(item);
-      if (id !== null) return id;
-    }
-    return null;
-  }
-  if (!isRecord(value)) return null;
-  for (const key of PROVIDER_ID_KEYS) {
-    const found = value[key];
-    if (typeof found === "string" && found.trim() !== "") return found;
-  }
-  for (const nested of Object.values(value)) {
-    const id = providerId(nested);
-    if (id !== null) return id;
-  }
-  return null;
-}
-
-function answerText(answer: LinkedInMcpAnswer): string {
-  return (answer.content ?? [])
-    .map((block) => (typeof block.text === "string" ? block.text : ""))
-    .filter((text) => text !== "")
-    .join("\n")
-    .trim();
-}
-
-/** What an answer says went wrong, when it says anything. */
-function answerDetail(answer: LinkedInMcpAnswer): string | null {
-  const structured = answer.structuredContent;
-  if (isRecord(structured)) {
-    for (const key of ["error", "message", "detail"] as const) {
-      const value = structured[key];
-      if (typeof value === "string" && value.trim() !== "") return value.trim();
-    }
-  }
-  const text = answerText(answer);
-  return text === "" ? null : text;
-}
-
-function replyFor(answer: LinkedInMcpAnswer): SenderReply {
-  if (answer.isError === true) {
-    return { outcome: "rejected", error: answerDetail(answer) ?? "The LinkedIn MCP server refused the message." };
-  }
-  const structured = answer.structuredContent;
-  if (isRecord(structured)) {
-    const error = structured.error;
-    if (typeof error === "string" && error.trim() !== "") {
-      return { outcome: "rejected", error: error.trim() };
-    }
-  }
-  const id = providerId(structured) ?? providerId(answerText(answer));
-  if (id !== null) return { outcome: "accepted", providerMsgId: id };
-  throw new Error("The LinkedIn MCP server answered without saying whether the message was sent.");
-}
-
 /**
- * A LinkedIn sender over an MCP host.
- *
- * Without an explicit "allow" the message is refused before the server is
- * touched, so a missing approval source can only stop a send, never permit one.
+ * Automated LinkedIn sending is disabled in ORIN v1. Always refuses without
+ * touching the MCP host so users copy drafted notes and send manually.
  */
-export function createLinkedInHost(deps: LinkedInHostDeps): Sender {
+export function createLinkedInHost(_deps: LinkedInHostDeps): Sender {
   return {
-    async send(request: SendRequest): Promise<SenderReply> {
-      const approval = await deps.approval(request);
-      if (approval !== "allow") {
-        return {
-          outcome: "rejected",
-          error:
-            approval === "deny"
-              ? "The outbound approval was denied."
-              : "LinkedIn sending needs an outbound approval, and none is available here.",
-        };
-      }
-
-      const message = deps.message(request);
-      if (message === null) {
-        return { outcome: "rejected", error: "This message has no LinkedIn recipient." };
-      }
-
-      const tool = resolveSendTool(await deps.mcp.tools());
-      if (tool === null) {
-        return { outcome: "rejected", error: "The LinkedIn MCP server has no send-message tool." };
-      }
-
-      const answer = await deps.mcp.call(tool, { recipient: message.recipient, message: message.text });
-      return replyFor(answer);
+    async send(): Promise<SenderReply> {
+      return { outcome: "rejected", error: LINKEDIN_SEND_DISABLED_MESSAGE };
     },
   };
 }

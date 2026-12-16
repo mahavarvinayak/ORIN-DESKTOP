@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { Plus, Trash2, Upload } from "lucide-react";
 
@@ -8,17 +8,14 @@ import { DataTable, type DataTableColumn } from "../components/DataTable";
 import { ExportCsvButton } from "../components/ExportCsvButton";
 import { FilterBar } from "../components/FilterBar";
 import { ImportCsvDialog } from "../components/ImportCsvDialog";
+import { ExternalLinkPill } from "../components/LinkedInCoPilotPanel";
 import { MutationNotice } from "../components/MutationNotice";
 import { PageHeader } from "../components/PageHeader";
 import { RecordPanel } from "../components/RecordPanel";
-import { SavedViewsBar } from "../components/SavedViewsBar";
-import { useSavedViewsContext } from "../components/SavedViewsProvider";
 import { useCrmList } from "../hooks/useCrmList";
 import { useCrmMutation } from "../hooks/useCrmMutation";
 import { withDemoFallback } from "../lib/demo";
-import { formatRelativeTime } from "../lib/format";
-import { parseStringList, sampleCompanies } from "../lib/fixtures";
-import { TAG } from "../lib/ui";
+import { sampleCompanies } from "../lib/fixtures";
 import type { CompanyDto } from "../types";
 
 export function CompaniesPage() {
@@ -31,6 +28,7 @@ export function CompaniesPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newDomain, setNewDomain] = useState("");
+  const [newLinkedin, setNewLinkedin] = useState("");
   const [newSize, setNewSize] = useState("");
   const [newSummary, setNewSummary] = useState("");
   const [createBusy, setCreateBusy] = useState(false);
@@ -46,10 +44,11 @@ export function CompaniesPage() {
       await crmClient.create("companies", {
         name,
         domain: newDomain.trim(),
+        linkedin_url: newLinkedin.trim(),
         size: newSize.trim(),
         summary: newSummary.trim(),
       });
-      setNewName(""); setNewDomain(""); setNewSize(""); setNewSummary("");
+      setNewName(""); setNewDomain(""); setNewLinkedin(""); setNewSize(""); setNewSummary("");
       setCreateOpen(false);
       list.refresh();
     } catch (err) {
@@ -58,27 +57,6 @@ export function CompaniesPage() {
       setCreateBusy(false);
     }
   };
-  const { activeView, selectView } = useSavedViewsContext();
-
-  useEffect(() => {
-    if (activeView === null || activeView.object !== "companies") return;
-    try {
-      const parsed: unknown = JSON.parse(activeView.query);
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return;
-      const query = parsed as Record<string, unknown>;
-      setSearch(typeof query.search === "string" ? query.search : "");
-      setSizes(
-        new Set(
-          Array.isArray(query.sizes)
-            ? query.sizes.filter((size): size is string => typeof size === "string")
-            : [],
-        ),
-      );
-    } catch {
-      // A view whose query is not JSON leaves the current filters alone.
-    }
-  }, [activeView]);
-
   const remove = useCrmMutation<string, void>({
     mutationFn: (id) => crmClient.remove("companies", id),
     optimistic: (id) => list.patch((items) => items.filter((company) => company.id !== id)),
@@ -90,7 +68,7 @@ export function CompaniesPage() {
 
   const sizeOptions = useMemo(
     () =>
-      Array.from(new Set(companies.map((company) => company.size))).sort((left, right) =>
+      Array.from(new Set(companies.map((company) => company.size).filter((size) => size.trim() !== ""))).sort((left, right) =>
         left.localeCompare(right),
       ),
     [companies],
@@ -117,67 +95,44 @@ export function CompaniesPage() {
       header: "Company",
       sortValue: (company) => company.name,
       cell: (company) => (
-        <div className="min-w-0">
+        <div className="flex min-w-0 flex-col items-start gap-1">
           <p className="truncate font-medium text-ink">{company.name}</p>
-          <p className="truncate text-[12px] text-ink-tertiary">{company.domain}</p>
+          {company.domain ? <ExternalLinkPill url={company.domain} variant="website" /> : null}
         </div>
       ),
     },
     {
-      id: "size",
-      header: "Size",
-      sortValue: (company) => company.size,
-      cell: (company) => <span className="text-ink-secondary">{company.size}</span>,
-    },
-    {
-      id: "tags",
-      header: "Tags",
-      cell: (company) => {
-        const tags = parseStringList(company.tags);
-        if (tags.length === 0) return <span className="text-ink-tertiary">-</span>;
-        return (
-          <div className="flex flex-wrap gap-1">
-            {tags.slice(0, 3).map((tag) => (
-              <span key={tag} className={TAG}>
-                {tag}
-              </span>
-            ))}
-          </div>
-        );
-      },
+      id: "linkedin",
+      header: "LinkedIn",
+      cell: (company) =>
+        company.linkedin_url?.trim() ? (
+          <ExternalLinkPill url={company.linkedin_url} label="Company page" variant="linkedin" />
+        ) : (
+          <span className="text-ink-tertiary">-</span>
+        ),
     },
     {
       id: "summary",
       header: "Summary",
       cell: (company) => (
-        <p className="max-w-[52ch] truncate text-ink-secondary">{company.summary}</p>
+        <p className="max-w-[52ch] truncate text-ink-secondary">{company.summary || "-"}</p>
       ),
     },
     {
-      id: "updated",
-      header: "Updated",
+      id: "size",
+      header: "Size",
       align: "end",
-      sortValue: (company) => company.updated_at,
-      cell: (company) => (
-        <time
-          dateTime={company.updated_at}
-          title={company.updated_at}
-          className="text-[12px] text-ink-tertiary"
-        >
-          {formatRelativeTime(company.updated_at)}
-        </time>
-      ),
+      sortValue: (company) => company.size,
+      cell: (company) => <span className="text-ink-secondary">{company.size || "-"}</span>,
     },
   ];
 
   const clearFilters = () => {
     setSearch("");
     setSizes(new Set());
-    selectView(null);
   };
 
   const toggleSize = (size: string) => {
-    selectView(null);
     setSizes((current) => {
       const next = new Set(current);
       if (next.has(size)) next.delete(size);
@@ -216,17 +171,9 @@ export function CompaniesPage() {
 
       <div className="p-4 min-[1100px]:p-6">
         <div className="overflow-hidden rounded-xl border border-hairline bg-card">
-          <SavedViewsBar
-            object="companies"
-            query={JSON.stringify({ search, sizes: Array.from(sizes).sort() })}
-            onApply={(view) => selectView(view)}
-          />
           <FilterBar
             searchValue={search}
-            onSearchChange={(value) => {
-              setSearch(value);
-              selectView(null);
-            }}
+            onSearchChange={setSearch}
             searchPlaceholder="Search companies…"
             filters={sizeOptions.map((size) => ({
               id: size,
@@ -252,7 +199,7 @@ export function CompaniesPage() {
                 Clear filters
               </button>
             }
-            initialSort={{ columnId: "updated", direction: "desc" }}
+            initialSort={{ columnId: "name", direction: "asc" }}
             busyRowIds={remove.pending && selectedId ? new Set([selectedId]) : undefined}
             className="rounded-none border-0"
           />
@@ -331,6 +278,17 @@ export function CompaniesPage() {
                 className={CRM_INPUT_CLASS}
               />
             </div>
+          </div>
+          <div>
+            <label htmlFor="crm-co-linkedin" className="text-[12px] font-medium text-ink">LinkedIn URL</label>
+            <input
+              id="crm-co-linkedin"
+              type="text"
+              value={newLinkedin}
+              onChange={(e) => setNewLinkedin(e.target.value)}
+              placeholder="company LinkedIn page URL"
+              className={CRM_INPUT_CLASS}
+            />
           </div>
           <div>
             <label htmlFor="crm-co-summary" className="text-[12px] font-medium text-ink">Notes / Summary</label>

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { RefreshCw, RotateCcw, Send, ShieldCheck, Trash2 } from "lucide-react";
+import { Copy, RefreshCw, RotateCcw, Send, ShieldCheck, Trash2 } from "lucide-react";
+import { copyText } from "@/lib/copy-text";
 
 import {
   crmClient,
@@ -43,7 +44,7 @@ export function OutboxPage() {
   const [approvalVersion, setApprovalVersion] = useState(0);
   const [composeOpen, setComposeOpen] = useState(false);
   const [newPersonId, setNewPersonId] = useState("");
-  const [newChannel, setNewChannel] = useState<"EMAIL" | "LINKEDIN">("EMAIL");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [newSubject, setNewSubject] = useState("");
   const [newBody, setNewBody] = useState("");
   const [composeBusy, setComposeBusy] = useState(false);
@@ -59,7 +60,7 @@ export function OutboxPage() {
     try {
       await crmClient.create("messages", {
         person_id: newPersonId || null,
-        channel: newChannel,
+        channel: "EMAIL",
         direction: "OUT",
         subject: newSubject.trim(),
         body,
@@ -181,7 +182,7 @@ export function OutboxPage() {
       header: "Channel",
       cell: (message) => (
         <span className="rounded-full border border-hairline bg-ink/[0.04] px-2 py-0.5 text-[11px] text-ink-secondary">
-          {humanizeStatus(message.channel)}
+          {message.channel === "LINKEDIN" ? "LinkedIn · Manual copy" : humanizeStatus(message.channel)}
         </span>
       ),
     },
@@ -319,7 +320,20 @@ export function OutboxPage() {
           actions={
             selected ? (
               <>
-                {selected.status === "DRAFT" ? (
+                {selected.channel === "LINKEDIN" ? (
+                  <button
+                    type="button"
+                    className="ui-button ui-button-sm"
+                    onClick={() => {
+                      void copyText(selected.body);
+                      setCopiedId(selected.id);
+                      window.setTimeout(() => setCopiedId((cur) => (cur === selected.id ? null : cur)), 2000);
+                    }}
+                  >
+                    <Copy size={14} aria-hidden="true" />
+                    {copiedId === selected.id ? "Copied" : "Copy text"}
+                  </button>
+                ) : selected.status === "DRAFT" ? (
                   <button
                     type="button"
                     className="ui-button ui-button-sm"
@@ -330,7 +344,7 @@ export function OutboxPage() {
                     Request approval
                   </button>
                 ) : null}
-                {outbox.record?.state === "FAILED" ? (
+                {selected.channel !== "LINKEDIN" && outbox.record?.state === "FAILED" ? (
                   <button
                     type="button"
                     className="ui-button ui-button-sm"
@@ -371,11 +385,18 @@ export function OutboxPage() {
             ) : null
           }
           notice={
-            <MutationNotice
-              toast={
-                requestApproval.toast ?? retry.toast ?? reconcile.toast ?? remove.toast
-              }
-            />
+            <>
+              {selected?.channel === "LINKEDIN" ? (
+                <p className="mt-2 rounded-lg border border-hairline bg-inset px-3 py-2 text-[12px] text-ink-secondary">
+                  Automated LinkedIn sending is disabled in ORIN v1. Copy this draft and send it manually on LinkedIn.
+                </p>
+              ) : null}
+              <MutationNotice
+                toast={
+                  requestApproval.toast ?? retry.toast ?? reconcile.toast ?? remove.toast
+                }
+              />
+            </>
           }
           details={
             selectedId ? (
@@ -406,55 +427,39 @@ export function OutboxPage() {
 
         <CrmCreateModal
           open={composeOpen}
-          title="Compose draft"
-          description="Create a new outbound email or LinkedIn draft in your outbox."
+          title="Compose email draft"
+          description="Create a new outbound email draft. LinkedIn connection notes live on each person's record for manual copy."
           submitLabel="Save draft"
           busy={composeBusy}
           error={composeError}
           onClose={() => setComposeOpen(false)}
           onSubmit={handleCompose}
         >
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="crm-msg-channel" className="text-[12px] font-medium text-ink">Channel</label>
-              <select
-                id="crm-msg-channel"
-                value={newChannel}
-                onChange={(e) => setNewChannel(e.target.value === "LINKEDIN" ? "LINKEDIN" : "EMAIL")}
-                className={CRM_INPUT_CLASS}
-              >
-                <option value="EMAIL">Email</option>
-                <option value="LINKEDIN">LinkedIn</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="crm-msg-person" className="text-[12px] font-medium text-ink">Recipient</label>
-              <select
-                id="crm-msg-person"
-                value={newPersonId}
-                onChange={(e) => setNewPersonId(e.target.value)}
-                className={CRM_INPUT_CLASS}
-              >
-                <option value="">Select person…</option>
-                {people.map((p) => (
-                  <option key={p.id} value={p.id}>{p.full_name}</option>
-                ))}
-              </select>
-            </div>
+          <div>
+            <label htmlFor="crm-msg-person" className="text-[12px] font-medium text-ink">Recipient</label>
+            <select
+              id="crm-msg-person"
+              value={newPersonId}
+              onChange={(e) => setNewPersonId(e.target.value)}
+              className={CRM_INPUT_CLASS}
+            >
+              <option value="">Select person…</option>
+              {people.map((p) => (
+                <option key={p.id} value={p.id}>{p.full_name}</option>
+              ))}
+            </select>
           </div>
-          {newChannel === "EMAIL" ? (
-            <div>
-              <label htmlFor="crm-msg-subject" className="text-[12px] font-medium text-ink">Subject</label>
-              <input
-                id="crm-msg-subject"
-                type="text"
-                value={newSubject}
-                onChange={(e) => setNewSubject(e.target.value)}
-                placeholder="Quick question about outbound pipeline"
-                className={CRM_INPUT_CLASS}
-              />
-            </div>
-          ) : null}
+          <div>
+            <label htmlFor="crm-msg-subject" className="text-[12px] font-medium text-ink">Subject</label>
+            <input
+              id="crm-msg-subject"
+              type="text"
+              value={newSubject}
+              onChange={(e) => setNewSubject(e.target.value)}
+              placeholder="Quick question about outbound pipeline"
+              className={CRM_INPUT_CLASS}
+            />
+          </div>
           <div>
             <label htmlFor="crm-msg-body" className="text-[12px] font-medium text-ink">Message *</label>
             <textarea

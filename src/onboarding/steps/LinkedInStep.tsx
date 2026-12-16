@@ -117,8 +117,8 @@ export function LinkedInStep({ onNext, onSkip, onBack }: LinkedInStepProps) {
     >
       <StepHeading
         id="orin-step-linkedin-title"
-        title="LinkedIn"
-        body="Connect your LinkedIn account directly through ORIN's local LinkedIn MCP server."
+        title="LinkedIn (Read-Only · Optional)"
+        body="Optionally connect LinkedIn via ORIN's local MCP server to verify profiles, read posts, and check jobs. Automated sending is disabled."
       />
 
       <div className="mt-6 rounded-xl border border-hairline bg-card p-4">
@@ -128,7 +128,7 @@ export function LinkedInStep({ onNext, onSkip, onBack }: LinkedInStepProps) {
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <p className="text-[14px] font-semibold text-ink">LinkedIn (MCP Server)</p>
+              <p className="text-[14px] font-semibold text-ink">LinkedIn (Read-Only MCP)</p>
               {phase.kind === "connected" ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">
                   <CheckCircle2 size={12} aria-hidden="true" />
@@ -176,7 +176,7 @@ export function LinkedInStep({ onNext, onSkip, onBack }: LinkedInStepProps) {
 
         <p className="mt-3 flex items-start gap-2 border-t border-hairline pt-3 text-[12px] leading-4 text-ink-tertiary">
           <ShieldCheck className="mt-px size-3.5 shrink-0" aria-hidden="true" />
-          Runs locally via ORIN LinkedIn MCP. Nothing is posted or messaged without your approval.
+          Runs locally in read-only mode (default 40 profile views/day cap, 8–20s pacing, 7-day cache). ORIN never sends connection requests, DMs, comments, or posts in v1.
         </p>
       </div>
 

@@ -4,6 +4,7 @@ import { parseToolScope, type ToolScope } from "../shared/tool-scope.ts";
 import { DATA_DIR } from "./config.ts";
 import type { SendTurnInput } from "./contracts.ts";
 import { unbridgedServer } from "./drivers/agents-bridge.ts";
+import { isLinkedInServer } from "./linkedin-guard.ts";
 import { GATE_APPS_ENV, REMOTE_MCP_APPS_ENV, type AppMount } from "./mcp-app-observer.ts";
 import { DEFAULT_RESULT_BUDGET, QUERY_TOOL_NAME } from "./mcp-trim.ts";
 import { REMOTE_MCP_CONFIG_ENV, remoteMcpSpec } from "./mcp-http.ts";
@@ -193,10 +194,11 @@ export function gateServer(input: {
   if (!parsed.ok) throw new Error(parsed.error);
   const scoped = parsed.scope !== undefined;
   const remote = remoteMcpSpec(server) !== undefined;
+  const linkedinGuard = isLinkedInServer(name, server);
   const search = input.directory === true ? {} : input.directory || undefined;
   const directory = search !== undefined && remote;
   const ownSearch = search !== undefined && !remote;
-  if (budget <= 0 && !scoped && !apps && !schemaProfile && !limitsTools && !ownSearch) return null;
+  if (budget <= 0 && !scoped && !apps && !schemaProfile && !limitsTools && !ownSearch && !linkedinGuard) return null;
   const proxyOptions = {
     nodeEnv: input.nodeEnv,
     execPath: input.execPath,
@@ -204,7 +206,7 @@ export function gateServer(input: {
     ...(directory ? { directory: { name, ...(scoped ? { toolScope: parsed.scope } : {}), ...search } } : {}),
     ...(apps && remote ? { apps } : {}),
   };
-  if (!scoped && remote && !(input.gateRemote === true && budget > 0)) {
+  if (!scoped && !linkedinGuard && remote && !(input.gateRemote === true && budget > 0)) {
     if (!apps && !limitsTools) return null;
     const proxy = mcpStdioServer(server, proxyOptions);
     return proxy ? { command: proxy.command, args: proxy.args ?? [], env: proxy.env ?? {} } : null;
@@ -226,8 +228,9 @@ export function gateServer(input: {
     ...(directory ? { ORIN_GATE_DIRECTORY: "1" } : {}),
     ...(ownSearch ? { ORIN_GATE_SEARCH: search.always ? "always" : "auto", ...(search.record ? { ORIN_GATE_RECORD: search.record } : {}) } : {}),
     ...(apps && !remote ? { [GATE_APPS_ENV]: JSON.stringify(apps) } : {}),
+    ...(linkedinGuard ? { ORIN_GATE_LINKEDIN_GUARD: "1", ORIN_GATE_DATA_DIR: DATA_DIR } : {}),
   };
-  if (input.configEnvName && ((!scoped && !(apps && !remote) && !ownSearch) || !/^ORIN_GATE_CONFIG_[a-f0-9]{64}$/.test(input.configEnvName))) {
+  if (input.configEnvName && ((!scoped && !(apps && !remote) && !ownSearch && !linkedinGuard) || !/^ORIN_GATE_CONFIG_[a-f0-9]{64}$/.test(input.configEnvName))) {
     throw new Error("Invalid private MCP gate configuration.");
   }
   return {

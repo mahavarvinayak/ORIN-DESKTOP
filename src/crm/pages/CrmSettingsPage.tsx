@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { Clock, Gauge, Save, Timer } from "lucide-react";
+import { AlertTriangle, Clock, Gauge, Save, Timer } from "lucide-react";
 
 import { crmApiError, crmClient, isAbortError } from "../api/client";
 import { ErrorState } from "../components/ErrorState";
+import { LinkedInGuardCard } from "../components/LinkedInGuardCard";
 import { LoadingBlock } from "../components/LoadingBlock";
 import { PageHeader } from "../components/PageHeader";
 import { SURFACE } from "../lib/ui";
@@ -319,10 +320,11 @@ export function CrmSettingsPage() {
     <div className="flex min-h-0 flex-col">
       <PageHeader
         title="Settings"
-        description="Sending limits and the hours ORIN may send CRM outreach."
+        description="Email sending limits and LinkedIn read-only guardrails."
       />
 
-      <div className="p-4 min-[1100px]:p-6">
+      <div className="space-y-5 p-4 min-[1100px]:p-6">
+        <LinkedInGuardCard />
         {loadState === "loading" ? (
           <LoadingBlock />
         ) : loadState === "error" ? (
@@ -332,7 +334,7 @@ export function CrmSettingsPage() {
             <div className="flex items-center gap-2">
               <Gauge size={16} aria-hidden="true" className="text-ink-secondary" />
               <h2 id="send-caps-title" className="text-[15px] font-semibold text-ink">
-                Send caps
+                Email send caps
               </h2>
             </div>
             <p className="mt-1 text-[12px] text-ink-secondary">
@@ -365,6 +367,21 @@ export function CrmSettingsPage() {
                 onChange={(value) => setField("dripMax", value)}
               />
             </div>
+
+            {form.dailyCap.trim() === "0" ? (
+              <p className="mt-3 flex items-start gap-2 rounded-lg border border-warning/35 bg-warning/10 px-3 py-2 text-[12px] text-warning">
+                <AlertTriangle size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
+                <span>
+                  Daily cap is <strong>0 (unlimited)</strong>. To protect inbox deliverability, start around 20–50
+                  emails/day on a warmed secondary domain rather than your primary domain.
+                </span>
+              </p>
+            ) : (
+              <p className="mt-3 text-[11.5px] text-ink-tertiary">
+                Deliverability tip: keep cold email around 20–50/day per warmed inbox and avoid sending from your
+                primary domain.
+              </p>
+            )}
 
             <div className="mt-5 flex items-center gap-2">
               <Clock size={16} aria-hidden="true" className="text-ink-secondary" />
