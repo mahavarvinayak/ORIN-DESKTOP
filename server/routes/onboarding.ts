@@ -1,9 +1,22 @@
 // Owner/admin API for finishing ORIN onboarding. A client session never reaches this: request-auth denies any route
 // not on its allow-list.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { getCrmService } from "../crm/service.ts";
 import { editionStatus } from "../enterprise.ts";
+import { orinHome } from "../hardware-id.ts";
 import { ownerOrAdmin } from "../request-auth.ts";
 import { PASS, type RouteHandler } from "./pass.ts";
+
+function touchOnboardingMarker(completedAt: string): void {
+  try {
+    const home = orinHome();
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, ".onboarding-complete"), `${completedAt}\n`, "utf8");
+  } catch {
+    // Marker is only a splash-screen hint; SQLite remains the source of truth.
+  }
+}
 
 const PATH = "/api/onboarding/complete";
 const STATUS_PATH = "/api/onboarding/status";
@@ -121,6 +134,7 @@ export const onboardingRoutes: RouteHandler = async ({ req, res, path, method, a
     const state = storedState(settings.get(SETTING_KEY)?.value);
     const licensed = editionStatus().edition === "enterprise";
     const onboardingCompleted = Boolean(state?.completedAt);
+    if (onboardingCompleted && state?.completedAt) touchOnboardingMarker(state.completedAt);
     return json(res, 200, { licensed, onboardingCompleted, state });
   }
 
@@ -134,5 +148,6 @@ export const onboardingRoutes: RouteHandler = async ({ req, res, path, method, a
   const parsed = parseState(await readBody(req, MAX_BODY_BYTES), previous, new Date().toISOString());
   if (!parsed.ok) return json(res, 400, { error: "invalid onboarding state", errors: parsed.errors });
   settings.set(SETTING_KEY, JSON.stringify(parsed.value));
+  if (parsed.value.completedAt) touchOnboardingMarker(parsed.value.completedAt);
   return json(res, 200, parsed.value);
 };

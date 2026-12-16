@@ -39,6 +39,10 @@ if errorlevel 1 (
 
 echo.
 echo [2/3] Building ORIN frontend, server, layers, and Windows .exe...
+if not defined ORIN_CLOUD_BROKER_URL (
+  set "ORIN_CLOUD_BROKER_URL=https://orin-cloud-broker.mahavarvinayak.workers.dev"
+)
+echo [INFO] ORIN_CLOUD_BROKER_URL=!ORIN_CLOUD_BROKER_URL!
 call pnpm package:win
 if errorlevel 1 (
   echo [ERROR] pnpm package:win failed.

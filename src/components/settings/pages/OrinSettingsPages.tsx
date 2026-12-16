@@ -503,7 +503,7 @@ export function OrinLicenseDiagnosticsPage() {
           <SettingRow title="ORIN Version" subtitle="Local workstation build">
             <span className="font-mono text-[12px] text-ink-secondary">{health?.version ?? "0.1.0"}</span>
           </SettingRow>
-          <SettingRow title="Server Process PID" subtitle="Isolated loopback engine on port 9799">
+          <SettingRow title="Server Process PID" subtitle={`Isolated loopback engine on port ${window.location.port || "9899"}`}>
             <span className="font-mono text-[12px] text-ink-secondary">{health?.pid ?? "running"}</span>
           </SettingRow>
         </SettingsRows>

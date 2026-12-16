@@ -70,6 +70,17 @@ export function loadEnvironmentId(dataDir: string): string {
       linkSync(temporaryFile, file);
       return id;
     } catch (error) {
+      if (hasCode(error, "EPERM") || hasCode(error, "ENOTSUP") || hasCode(error, "EXDEV")) {
+        try {
+          writeFileSync(file, id + "\n", { encoding: "utf8", mode: 0o600, flag: "wx" });
+          return id;
+        } catch (wxError) {
+          if (!hasCode(wxError, "EEXIST")) throw wxError;
+          const winner = readEnvironmentId(file);
+          if (winner) return winner;
+          throw new Error(`The environment identity at ${file} disappeared while it was being created.`);
+        }
+      }
       if (!hasCode(error, "EEXIST")) throw error;
       const winner = readEnvironmentId(file);
       if (winner) return winner;

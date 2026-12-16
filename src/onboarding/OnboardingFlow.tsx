@@ -3,7 +3,7 @@ import { cn } from "@/lib/cn";
 import { PRIMARY_BUTTON, QUIET_BUTTON } from "./steps/step-ui";
 import { ProgressRail, RAIL_STEPS, type RailStatus, type RailStepId } from "./ProgressRail";
 import {
-  defaultDraftStorage, draftReducer, loadDraft, saveDraft, stepIndex,
+  clearDraft, defaultDraftStorage, draftReducer, loadDraft, saveDraft,
   type DraftStorage, type OnboardingAction, type OnboardingDraft, type OnboardingStep, type StepOutcome,
 } from "./state";
 import { WelcomeStep } from "./WelcomeStep";
@@ -17,7 +17,7 @@ import { SummaryStep, type SummaryDestination } from "./steps/SummaryStep";
 
 function railStepFor(step: OnboardingStep): RailStepId {
   if (step === "summary") return "done";
-  if (step === "welcome" || step === "installer") return "license";
+  if (step === "welcome" || step === "installer") return "installer";
   return step;
 }
 
@@ -32,8 +32,9 @@ function railStatus(outcome: StepOutcome): RailStatus {
 
 function railStatuses(draft: OnboardingDraft): Partial<Record<RailStepId, RailStatus>> {
   return {
-    icp: railStatus(draft.outcomes.icp),
     license: railStatus(draft.outcomes.license),
+    installer: railStatus(draft.outcomes.installer),
+    icp: railStatus(draft.outcomes.icp),
     agent: railStatus(draft.outcomes.agent),
     linkedin: railStatus(draft.outcomes.linkedin),
     email: railStatus(draft.outcomes.email),
@@ -167,9 +168,12 @@ export function OnboardingFlow({ initialDraft, storage, onFinish, onNavigate, cl
     shell.current?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
   }, [draft.step]);
 
+  const canExitWithEscape = draft.step !== "license" || draft.outcomes.license === "done";
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (!canExitWithEscape) return;
       event.preventDefault();
       setConfirmExit((open) => {
         if (open) return false;
@@ -179,7 +183,7 @@ export function OnboardingFlow({ initialDraft, storage, onFinish, onNavigate, cl
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [canExitWithEscape]);
 
   useEffect(() => {
     if (confirmExit) keepSettingUp.current?.focus();
@@ -219,11 +223,19 @@ export function OnboardingFlow({ initialDraft, storage, onFinish, onNavigate, cl
             <div className="w-full min-w-0 max-w-[560px] outline-none">
               {draft.step === "summary" ? null : (
                 <p className="mb-1 text-[12px] leading-4 text-ink-tertiary">
-                  Step {draft.step === "license" ? 1 : Math.max(1, stepIndex(draft.step) - 1)} of {RAIL_STEPS.length}
+                  Step {Math.max(1, RAIL_STEPS.findIndex((s) => s.id === railStepFor(draft.step)) + 1)} of {RAIL_STEPS.length}
                 </p>
               )}
               {draft.error ? <p role="alert" className="mb-3 text-[13px] leading-[18px] text-danger">{draft.error}</p> : null}
-              <StepBody draft={draft} dispatch={dispatch} onFinish={onFinish} onNavigate={onNavigate ?? navigate} />
+              <StepBody
+                draft={draft}
+                dispatch={dispatch}
+                onFinish={(completed, outcome) => {
+                  if (outcome === "done") clearDraft(store);
+                  onFinish?.(completed, outcome);
+                }}
+                onNavigate={onNavigate ?? navigate}
+              />
             </div>
           </main>
         </div>

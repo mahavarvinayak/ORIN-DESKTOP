@@ -1881,7 +1881,7 @@ type TrustedApprovalBridge = {
 
 export function desktopApprovalBridge(): TrustedApprovalBridge | undefined {
   if (typeof window === "undefined" || !window.ogb?.approvals) return undefined;
-  return desktopCapabilitiesNow().host.packaged ? window.ogb.approvals : undefined;
+  return desktopCapabilitiesNow().host.packaged ? window.ogb?.approvals : undefined;
 }
 
 export async function persistTaskApproval(

@@ -4,6 +4,7 @@ import { cn } from "@/lib/cn";
 
 export const RAIL_STEPS = [
   { id: "license", label: "License" },
+  { id: "installer", label: "ORIN Engine" },
   { id: "icp", label: "Ideal customer" },
   { id: "agent", label: "Agent" },
   { id: "linkedin", label: "LinkedIn" },

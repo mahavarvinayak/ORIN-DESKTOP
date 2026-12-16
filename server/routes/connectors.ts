@@ -3,7 +3,7 @@ import type * as Composio from "../composio.ts";
 import type { AppConfig } from "../config.ts";
 import { isGithubSignInCard } from "../host/github-sign-in-cards.ts";
 import { isMcpSignInCard } from "../host/mcp-sign-in-cards.ts";
-import { authorizeEmailViaCloudBroker, listConnectedEmailViaCloudBroker, orinCloudBrokerUrl } from "../orin-cloud-broker.ts";
+import { authorizeEmailViaCloudBroker, listConnectedEmailViaCloudBroker, orinCloudBrokerUrl, removeEmailViaCloudBroker } from "../orin-cloud-broker.ts";
 import type { WireMessage } from "../../shared/wire.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { userError } from "../user-errors.ts";
@@ -88,7 +88,8 @@ export function createConnectorRoutes(deps: ConnectorRouteDeps): RouteHandler {
       const own = await deps.settingsApps.authorize(auth, m[1]!, body.alias);
       if (own) return json(res, own.status, own.body);
       if (composio.connectorAvailability(cfg) !== "configured" && orinCloudBrokerUrl()) {
-        const cloud = await authorizeEmailViaCloudBroker(m[1]!);
+        const alias = typeof body.alias === "string" ? body.alias : undefined;
+        const cloud = await authorizeEmailViaCloudBroker(m[1]!, null, alias);
         if (cloud.status !== 200) return json(res, cloud.status, { error: cloud.error });
         deps.routineHoldsConnections("added");
         deps.connectionHealth.added("app", m[1]!, auth.kind === "session" ? auth.session.email ?? null : null);
@@ -103,6 +104,12 @@ export function createConnectorRoutes(deps: ConnectorRouteDeps): RouteHandler {
     if (m && method === "DELETE") {
       const own = await deps.settingsApps.remove(auth, m[1]!);
       if (own) return json(res, own.status, own.body);
+      if (composio.connectorAvailability(cfg) !== "configured" && orinCloudBrokerUrl()) {
+        const cloud = await removeEmailViaCloudBroker(m[1]!, m[2]!);
+        if (cloud.status !== 200) return json(res, cloud.status, { error: cloud.error });
+        deps.routineHoldsConnections("removed");
+        return json(res, 200, { ok: true, removed: cloud.removed });
+      }
       const removed = await composio.removeAccount(cfg, m[1]!, m[2]!);
       deps.routineHoldsConnections("removed");
       return json(res, 200, removed);
@@ -111,6 +118,13 @@ export function createConnectorRoutes(deps: ConnectorRouteDeps): RouteHandler {
     if (m && method === "DELETE") {
       const own = await deps.settingsApps.remove(auth, m[1]!);
       if (own) return json(res, own.status, own.body);
+      if (composio.connectorAvailability(cfg) !== "configured" && orinCloudBrokerUrl()) {
+        const cloud = await removeEmailViaCloudBroker(m[1]!);
+        if (cloud.status !== 200) return json(res, cloud.status, { error: cloud.error });
+        deps.routineHoldsConnections("removed");
+        deps.connectionHealth.removed("app", m[1]!);
+        return json(res, 200, { ok: true, removed: cloud.removed });
+      }
       const removed = await composio.removeService(cfg, m[1]!);
       deps.routineHoldsConnections("removed");
       deps.connectionHealth.removed("app", m[1]!);
@@ -143,7 +157,14 @@ export function createConnectorRoutes(deps: ConnectorRouteDeps): RouteHandler {
       const alias = composio.normalizeAccountAlias(typeof body.alias === "string" ? body.alias : undefined) ?? connector.alias;
       deps.patchMessage(threadId, message.id, { connector: { ...connector, alias, status: "authorizing", error: undefined, dismissed: false } });
       try {
-        const started = await composio.authorizeService(cfg, connector.slug, alias);
+        let started: unknown;
+        if (composio.connectorAvailability(cfg) !== "configured" && orinCloudBrokerUrl()) {
+          const cloud = await authorizeEmailViaCloudBroker(connector.slug, null, alias);
+          if (cloud.status !== 200) throw Object.assign(new Error(cloud.error ?? "Authorization failed"), { status: cloud.status });
+          started = { url: cloud.url, redirectUrl: cloud.redirectUrl };
+        } else {
+          started = await composio.authorizeService(cfg, connector.slug, alias);
+        }
         deps.routineHoldsConnections("added");
         deps.connectionHealth.added("app", connector.slug, auth.kind === "session" ? auth.session.email ?? null : null);
         return json(res, 200, started);
@@ -156,7 +177,10 @@ export function createConnectorRoutes(deps: ConnectorRouteDeps): RouteHandler {
       }
     }
     if (m[3] === "status" && method === "GET") {
-      const service = (await composio.connectionStatus(cfg, [connector.slug]))[connector.slug];
+      const slugKey = connector.slug.toLowerCase();
+      const service = (composio.connectorAvailability(cfg) !== "configured" && orinCloudBrokerUrl())
+        ? ((await listConnectedEmailViaCloudBroker()).services[slugKey] ?? { connected: false, pending: false, status: "not_connected", accounts: [] })
+        : (await composio.connectionStatus(cfg, [connector.slug]))[connector.slug];
       // A different active account must never complete a second-account card; missing alias metadata stays pending.
       const account = connector.alias
         ? service?.accounts?.find((item) => item.alias?.trim().toLowerCase() === connector.alias!.toLowerCase())

@@ -112,10 +112,13 @@ export function SummaryStep({ draft, onFinished, onBack, onStartOver }: SummaryS
         <Row name="icp" label="Ideal customer">{settled(draft.outcomes.icp, <IcpSummary profile={draft.icp} />)}</Row>
         <Row name="license" label="License">
           {settled(draft.outcomes.license,
-            licenseKey ? <span className="font-mono">{maskKey(licenseKey)}</span> : "Not activated")}
+            licenseKey ? <span className="font-mono">{maskKey(licenseKey)}</span>
+              : draft.outcomes.license === "done" ? "Activated" : "Not activated")}
         </Row>
         <Row name="agent" label="Agent">{settled(draft.outcomes.agent, agent ?? "Not chosen")}</Row>
-        <Row name="linkedin" label="LinkedIn">{settled(draft.outcomes.linkedin, "Not connected")}</Row>
+        <Row name="linkedin" label="LinkedIn">
+          {settled(draft.outcomes.linkedin, draft.outcomes.linkedin === "done" ? "Connected" : "Not connected")}
+        </Row>
         <Row name="email" label="Email">
           {settled(draft.outcomes.email,
             emailAddress ? `${emailModeLabel(emailMode)} · ${emailAddress}` : "Not connected")}

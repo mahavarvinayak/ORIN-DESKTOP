@@ -96,6 +96,7 @@ export function linkSharedCodexHome(sharedHome: string | null, mausHome: string,
   if (!sharedHome || !isAbsolute(sharedHome)) return false;
   const shared = resolve(sharedHome);
   if (inside(shared, own) || inside(own, shared)) return false;
+  if (login !== "person" && !existsSync(shared)) return false;
   let names: string[];
   try {
     for (const name of SHARED_FOLDERS) mkdirSync(join(shared, name), { recursive: true, mode: 0o700 });

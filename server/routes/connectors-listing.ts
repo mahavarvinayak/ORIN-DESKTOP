@@ -23,11 +23,12 @@ export function createConnectorListingRoutes(deps: ConnectorListingDeps): RouteH
     if (path === "/api/connectors/catalog") {
       const cfg = deps.cfg();
       const { cards, source, pagination } = await composio.listToolkits(cfg);
+      const localConfigured = composio.configured(cfg);
       const cloudReady = Boolean(orinCloudBrokerUrl());
       return json(res, 200, {
-        configured: composio.configured(cfg) || cloudReady,
-        mode: composio.connectionMode(cfg),
-        setup: composio.connectorSetup(cfg, deps.managedHost),
+        configured: localConfigured || cloudReady,
+        mode: localConfigured ? composio.connectionMode(cfg) : (cloudReady ? "managed" : "unavailable"),
+        setup: localConfigured || !cloudReady ? composio.connectorSetup(cfg, deps.managedHost) : "ready",
         source,
         cards,
         ...(pagination ? { pagination } : {}),

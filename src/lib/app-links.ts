@@ -1,17 +1,17 @@
 export const APP_NAME = "ORIN";
-export const APP_REPOSITORY = "https://github.com/milind-soni/ORIN";
-export const DOCS_URL = `${APP_REPOSITORY}/tree/main/docs`;
+export const APP_REPOSITORY = "https://thepilab.in";
+export const DOCS_URL = `${APP_REPOSITORY}/orin`;
 export const HELP_CENTER_URL = DOCS_URL;
-export const APPROVAL_LEVELS_URL = `${APP_REPOSITORY}/blob/main/docs/approval-levels.md`;
-export const PASSKEY_HELP_URL = "https://docs.orin.com/docs/troubleshooting/google-sign-in-cloud-browser";
+export const APPROVAL_LEVELS_URL = DOCS_URL;
+export const PASSKEY_HELP_URL = DOCS_URL;
 /** What "Share usage data and fetch website icons" and "Daily check-in" send, and every host the app contacts. */
-export const PRIVACY_DOCS_URL = "https://docs.orin.com/docs/security/analytics";
-export const FEEDBACK_URL = "https://discord.gg/9Wb8MEpXRs";
-export const RELEASES_URL = `${APP_REPOSITORY}/releases`;
-export const PRICING_URL = "https://www.orin.com/pricing";
-/** The website's Team plans: `#teams` opens the pricing page on its Team tab. */
-export const TEAM_PLANS_URL = `${PRICING_URL}#teams`;
-export const CLOUD_PLAN_URL = "https://cloud.orin.com/cloud";
+export const PRIVACY_DOCS_URL = `${APP_REPOSITORY}/privacy`;
+export const FEEDBACK_URL = `mailto:support@thepilab.in?subject=ORIN%20Feedback`;
+export const RELEASES_URL = DOCS_URL;
+export const PRICING_URL = DOCS_URL;
+/** The website's Team plans. */
+export const TEAM_PLANS_URL = DOCS_URL;
+export const CLOUD_PLAN_URL = DOCS_URL;
 /** The Admin's team People page (orin-cloud docs/team-seats.md): people, seats and roles are managed there, never in
  * the app. `invite` opens its invite box (Owner and Admins); `seats` its seat stepper (the Owner, whose card pays). */
 export const TEAM_PEOPLE_PAGES = { invite: "people?do=invite", seats: "people?do=seats" } as const;
@@ -34,7 +34,7 @@ export function withSource(url: string, source: string): string {
   target.searchParams.set("src", source);
   return target.href;
 }
-export const LICENSE_URL = `${APP_REPOSITORY}/blob/main/LICENSE`;
+export const LICENSE_URL = DOCS_URL;
 
 export function appVersion(): string {
   return typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "dev";

@@ -123,7 +123,7 @@ export function LicenseStep({ licenseKey, onChange, onNext, onSkip, onBack }: Li
             value={licenseKey}
             autoComplete="off"
             spellCheck={false}
-            placeholder="XXXX-XXXX-XXXX-XXXX"
+            placeholder="ORIN1.eyJ..."
             aria-invalid={touched && empty ? true : undefined}
             aria-describedby={touched && empty ? "orin-license-key-error" : undefined}
             disabled={checking}

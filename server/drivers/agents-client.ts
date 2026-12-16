@@ -53,8 +53,8 @@ export function createHarnessClient(baseUrl: string, token: string): HarnessClie
 }
 
 /** The client a spawned proxy was given:
- *   ORIN_HARNESS_URL  base URL of the harness (http://127.0.0.1:9799)
+ *   ORIN_HARNESS_URL  base URL of the harness (http://127.0.0.1:9899)
  *   ORIN_COMMS_TOKEN  the capability token for the internal endpoints */
 export function harnessClientFromEnv(env: NodeJS.ProcessEnv): HarnessClient {
-  return createHarnessClient(env.ORIN_HARNESS_URL ?? "http://127.0.0.1:9799", env.ORIN_COMMS_TOKEN ?? "");
+  return createHarnessClient(env.ORIN_HARNESS_URL ?? "http://127.0.0.1:9899", env.ORIN_COMMS_TOKEN ?? "");
 }

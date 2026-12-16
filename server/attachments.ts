@@ -660,10 +660,25 @@ export function saveImage(bytes: Buffer, mime: string, requestedUploadId?: strin
       linkSync(partialPath, path);
       addCommittedBytes(bytes.byteLength);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const saved = readFileSync(path);
-      if (!saved.equals(bytes)) {
-        throw statusError(409, "uploadId was already used for different image bytes");
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV") {
+        try {
+          writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
+          addCommittedBytes(bytes.byteLength);
+        } catch (wxError) {
+          if ((wxError as NodeJS.ErrnoException).code !== "EEXIST") throw wxError;
+          const saved = readFileSync(path);
+          if (!saved.equals(bytes)) {
+            throw statusError(409, "uploadId was already used for different image bytes");
+          }
+        }
+      } else if (code === "EEXIST") {
+        const saved = readFileSync(path);
+        if (!saved.equals(bytes)) {
+          throw statusError(409, "uploadId was already used for different image bytes");
+        }
+      } else {
+        throw error;
       }
     }
     unlinkSync(partialPath);
@@ -715,10 +730,25 @@ export function saveAudio(bytes: Buffer, mime: string): SavedAttachment {
       linkSync(partialPath, path);
       addCommittedBytes(bytes.byteLength);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const saved = readFileSync(path);
-      if (!saved.equals(bytes)) {
-        throw Object.assign(new Error("audio destination already exists with different bytes"), { status: 409 });
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV") {
+        try {
+          writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
+          addCommittedBytes(bytes.byteLength);
+        } catch (wxError) {
+          if ((wxError as NodeJS.ErrnoException).code !== "EEXIST") throw wxError;
+          const saved = readFileSync(path);
+          if (!saved.equals(bytes)) {
+            throw Object.assign(new Error("audio destination already exists with different bytes"), { status: 409 });
+          }
+        }
+      } else if (code === "EEXIST") {
+        const saved = readFileSync(path);
+        if (!saved.equals(bytes)) {
+          throw Object.assign(new Error("audio destination already exists with different bytes"), { status: 409 });
+        }
+      } else {
+        throw error;
       }
     }
     unlinkSync(partialPath);

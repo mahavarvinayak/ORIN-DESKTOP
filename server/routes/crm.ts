@@ -55,6 +55,7 @@ import { openGuard, sendMessage as sendMail } from "../email/client.ts";
 import { EmailStore } from "../email/store.ts";
 import { readIcpProfile } from "../icp-context.ts";
 import { listMcpServers } from "../mcp-registry.ts";
+import { authorizeEmailViaCloudBroker, listConnectedEmailViaCloudBroker, orinCloudBrokerUrl } from "../orin-cloud-broker.ts";
 import type { OutboundHold, OutboundHoldBot } from "../outbound-hold.ts";
 import type { OutboundRequestService } from "../outbound-requests.ts";
 import { ownerOrAdmin } from "../request-auth.ts";
@@ -367,12 +368,24 @@ function liveConnectionProbes(): ConnectionProbes {
 /** The connected-apps relay for mail OAuth, as the running server reaches it. */
 function liveMailOAuthDeps(): MailOAuthDeps {
   const cfg = loadConfig();
+  const useCloud = !connectedAppsConfigured(cfg) && Boolean(orinCloudBrokerUrl());
   return {
-    configured: () => connectedAppsConfigured(cfg),
-    authorize: (toolkit) => authorizeService(cfg, toolkit),
+    configured: () => connectedAppsConfigured(cfg) || Boolean(orinCloudBrokerUrl()),
+    authorize: async (toolkit) => {
+      if (useCloud) {
+        const cloud = await authorizeEmailViaCloudBroker(toolkit);
+        if (cloud.status !== 200 || !cloud.url) {
+          throw new Error(cloud.error ?? `Could not start ${toolkit} OAuth via cloud broker.`);
+        }
+        return { url: cloud.url };
+      }
+      return authorizeService(cfg, toolkit);
+    },
     status: async (toolkit) => {
-      const service = (await connectionStatus(cfg, [toolkit]))[toolkit];
-      const active = service?.accounts?.find((account) => /^active$/iu.test(account.status));
+      const service = useCloud
+        ? (await listConnectedEmailViaCloudBroker()).services[toolkit.toLowerCase()]
+        : (await connectionStatus(cfg, [toolkit]))[toolkit];
+      const active = service?.accounts?.find((account) => /^active$/iu.test(account.status ?? ""));
       return {
         connected: service?.connected === true,
         pending: service?.pending === true,

@@ -27,7 +27,7 @@ import { readStdioLines } from "./stdio-lines.ts";
 type Json = Record<string, unknown>;
 
 const UPSTREAM = process.env.ORIN_CONNECTOR_UPSTREAM_URL ?? "";
-const HARNESS = process.env.ORIN_HARNESS_URL ?? "http://127.0.0.1:9799";
+const HARNESS = process.env.ORIN_HARNESS_URL ?? "http://127.0.0.1:9899";
 const BOT_ID = process.env.ORIN_BOT_ID ?? "";
 const THREAD_ID = process.env.ORIN_THREAD_ID ?? "";
 const TOKEN = process.env.ORIN_CONNECTOR_TOKEN ?? process.env.ORIN_COMMS_TOKEN ?? "";

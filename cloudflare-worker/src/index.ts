@@ -35,17 +35,36 @@ const ALLOWED_EMAIL_TOOLKITS = new Set([
 
 const COMPOSIO_API_BASE = "https://backend.composio.dev/api/v3";
 
+const CORS_HEADERS: Record<string, string> = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
+  "access-control-allow-headers": "content-type, authorization, x-orin-license, x-orin-hardware-id",
+  "cache-control": "no-store",
+};
+
 function jsonResponse(body: unknown, status = 200): Response {
+  if (status === 204 || status === 304) {
+    return new Response(null, { status, headers: CORS_HEADERS });
+  }
   return new Response(JSON.stringify(body), {
     status,
     headers: {
+      ...CORS_HEADERS,
       "content-type": "application/json; charset=utf-8",
-      "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
-      "access-control-allow-headers": "content-type, authorization, x-orin-license",
-      "cache-control": "no-store",
     },
   });
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  const len = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < len; i += 1) {
+    diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  }
+  return diff === 0;
 }
 
 function base64UrlToBytes(input: string): Uint8Array {
@@ -72,17 +91,24 @@ async function sha256Hex(text: string): Promise<string> {
 
 interface LicensePayload {
   v?: number;
+  holder?: string;
   sub?: string;
   plan?: string;
   seats?: number;
+  issued_at?: number;
   iat?: number;
+  expires_at?: number | null;
   exp?: number | null;
+  hardware_id?: string;
   jti?: string;
 }
+
+const CLOCK_SKEW_MS = 5 * 60_000;
 
 async function verifyLicenseKey(
   rawKey: string,
   env: Env,
+  hardwareId?: string | null,
 ): Promise<{ ok: true; payload: LicensePayload; fingerprint: string } | { ok: false; error: string }> {
   const key = rawKey.trim();
   const parts = key.split(".");
@@ -107,12 +133,17 @@ async function verifyLicenseKey(
     return { ok: false, error: "Invalid server public key." };
   }
 
-  const verified = await crypto.subtle.verify(
-    "Ed25519",
-    pubKey,
-    base64UrlToBytes(sigB64),
-    new TextEncoder().encode(`ORIN1.${payloadB64}`),
-  );
+  let verified = false;
+  try {
+    verified = await crypto.subtle.verify(
+      "Ed25519",
+      pubKey,
+      base64UrlToBytes(sigB64),
+      new TextEncoder().encode(`ORIN1.${payloadB64}`),
+    );
+  } catch {
+    return { ok: false, error: "License signature verification failed." };
+  }
   if (!verified) {
     return { ok: false, error: "License signature verification failed." };
   }
@@ -124,17 +155,35 @@ async function verifyLicenseKey(
     return { ok: false, error: "License payload is malformed." };
   }
 
-  if (typeof payload.exp === "number" && Date.now() > payload.exp * 1000) {
+  const issuedAt = typeof payload.issued_at === "number" ? payload.issued_at : typeof payload.iat === "number" ? payload.iat : null;
+  if (issuedAt !== null && Date.now() + CLOCK_SKEW_MS < issuedAt * 1000) {
+    return { ok: false, error: "This ORIN license is not valid yet." };
+  }
+
+  const expiresAt = typeof payload.expires_at === "number" ? payload.expires_at : typeof payload.exp === "number" ? payload.exp : null;
+  if (expiresAt !== null && Date.now() > expiresAt * 1000) {
     return { ok: false, error: "This ORIN license has expired." };
+  }
+
+  if (typeof payload.hardware_id === "string" && payload.hardware_id.trim()) {
+    const presented = (hardwareId ?? "").trim().toUpperCase();
+    if (!presented || presented !== payload.hardware_id.trim().toUpperCase()) {
+      return { ok: false, error: "This ORIN license is bound to a different computer." };
+    }
   }
 
   const fingerprint = (await sha256Hex(key)).slice(0, 24);
   if (env.ORIN_LICENSES) {
-    const [byFp, byJti] = await Promise.all([
-      env.ORIN_LICENSES.get(`revoked:${fingerprint}`),
-      payload.jti ? env.ORIN_LICENSES.get(`revoked:${payload.jti}`) : Promise.resolve(null),
-    ]);
-    if (byFp || byJti) {
+    const keys = new Set<string>([`revoked:${fingerprint}`]);
+    if (payload.jti) keys.add(`revoked:${payload.jti}`);
+    const hwTrim = payload.hardware_id?.trim();
+    if (hwTrim) {
+      keys.add(`revoked:${hwTrim}`);
+      keys.add(`revoked:${hwTrim.toUpperCase()}`);
+      keys.add(`revoked:${hwTrim.toLowerCase()}`);
+    }
+    const results = await Promise.all([...keys].map((k) => env.ORIN_LICENSES.get(k)));
+    if (results.some(Boolean)) {
       return { ok: false, error: "This ORIN license has been revoked." };
     }
   }
@@ -145,7 +194,7 @@ async function verifyLicenseKey(
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") {
-      return jsonResponse({ ok: true }, 204);
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
     const url = new URL(request.url);
@@ -162,17 +211,21 @@ export default {
 
     // 1. Remote License Verification
     if (request.method === "POST" && path === "/license/verify") {
-      const body = (await request.json().catch(() => null)) as { licenseKey?: string } | null;
+      const body = (await request.json().catch(() => null)) as { licenseKey?: string; hardwareId?: string } | null;
       const key = body?.licenseKey ?? request.headers.get("x-orin-license") ?? "";
-      const result = await verifyLicenseKey(key, env);
+      const hwId = body?.hardwareId ?? request.headers.get("x-orin-hardware-id") ?? "";
+      const result = await verifyLicenseKey(key, env, hwId);
       return jsonResponse(result, result.ok ? 200 : 403);
     }
 
     // 2. Admin Revocation Endpoints (protected by ORIN_ADMIN_TOKEN)
     if (path.startsWith("/admin/revoke")) {
       const auth = request.headers.get("authorization") ?? "";
-      if (!env.ORIN_ADMIN_TOKEN || auth !== `Bearer ${env.ORIN_ADMIN_TOKEN}`) {
+      if (!env.ORIN_ADMIN_TOKEN || !timingSafeEqual(auth, `Bearer ${env.ORIN_ADMIN_TOKEN}`)) {
         return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
+      }
+      if (!env.ORIN_LICENSES) {
+        return jsonResponse({ ok: false, error: "License store is not configured." }, 503);
       }
       if (request.method === "POST" && path === "/admin/revoke") {
         const body = (await request.json().catch(() => null)) as { id?: string; reason?: string } | null;
@@ -182,7 +235,12 @@ export default {
         return jsonResponse({ ok: true, revoked: id });
       }
       if (request.method === "DELETE" && path.startsWith("/admin/revoke/")) {
-        const id = decodeURIComponent(path.slice("/admin/revoke/".length));
+        let id: string;
+        try {
+          id = decodeURIComponent(path.slice("/admin/revoke/".length));
+        } catch {
+          return jsonResponse({ ok: false, error: "Invalid identifier encoding." }, 400);
+        }
         await env.ORIN_LICENSES.delete(`revoked:${id}`);
         return jsonResponse({ ok: true, restored: id });
       }
@@ -195,7 +253,8 @@ export default {
         return jsonResponse({ ok: false, error: "Composio API key is not configured on the broker." }, 503);
       }
       const licenseHeader = request.headers.get("x-orin-license") ?? "";
-      const check = await verifyLicenseKey(licenseHeader, env);
+      const hwHeader = request.headers.get("x-orin-hardware-id") ?? "";
+      const check = await verifyLicenseKey(licenseHeader, env, hwHeader);
       if (!check.ok) {
         return jsonResponse({ ok: false, error: check.error }, 403);
       }
@@ -276,6 +335,51 @@ export default {
         );
         const data = await upstream.json().catch(() => ({ items: [] }));
         return jsonResponse(data, upstream.status);
+      }
+
+      if ((request.method === "POST" && path === "/composio/disconnect") || (request.method === "DELETE" && path.startsWith("/composio/connected/"))) {
+        const body = request.method === "POST"
+          ? (await request.json().catch(() => null)) as { accountId?: string; toolkit?: string } | null
+          : null;
+        let requestedId = (body?.accountId ?? "").trim();
+        if (request.method === "DELETE") {
+          try {
+            requestedId = decodeURIComponent(path.slice("/composio/connected/".length)).trim();
+          } catch {
+            return jsonResponse({ ok: false, error: "Invalid accountId encoding." }, 400);
+          }
+        }
+        const requestedToolkit = (body?.toolkit ?? "").trim().toLowerCase();
+        if (!requestedId && !requestedToolkit) {
+          return jsonResponse({ ok: false, error: "Provide accountId or toolkit to disconnect." }, 400);
+        }
+        // Verify ownership before deleting so a license holder can only remove their own accounts.
+        const listRes = await fetch(
+          `${COMPOSIO_API_BASE}/connected_accounts?user_ids=${encodeURIComponent(entityId)}`,
+          { headers: { "x-api-key": env.COMPOSIO_API_KEY } },
+        );
+        if (!listRes.ok) {
+          return jsonResponse({ ok: false, error: `Could not verify connected accounts (HTTP ${listRes.status})` }, 502);
+        }
+        const listData = (await listRes.json().catch(() => ({ items: [] }))) as {
+          items?: Array<{ id?: string; toolkit?: { slug?: string } | string; appName?: string }>;
+        };
+        const matches = (listData.items ?? []).filter((item) => {
+          const id = String(item.id ?? "");
+          const slug = (typeof item.toolkit === "string" ? item.toolkit : item.toolkit?.slug ?? item.appName ?? "").toLowerCase();
+          if (requestedId) return id === requestedId;
+          return slug === requestedToolkit && ALLOWED_EMAIL_TOOLKITS.has(slug);
+        });
+        const removed: string[] = [];
+        for (const item of matches) {
+          if (!item.id) continue;
+          const delRes = await fetch(`${COMPOSIO_API_BASE}/connected_accounts/${encodeURIComponent(String(item.id))}`, {
+            method: "DELETE",
+            headers: { "x-api-key": env.COMPOSIO_API_KEY },
+          });
+          if (delRes.ok || delRes.status === 404) removed.push(String(item.id));
+        }
+        return jsonResponse({ ok: true, removed }, 200);
       }
     }
 

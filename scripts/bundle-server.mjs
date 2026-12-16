@@ -70,7 +70,7 @@ await build({
   splitting: true,
   chunkNames: "[name]-[hash]",
   platform: "node",
-  target: "node20",
+  target: "node24",
   format: "esm",
   outbase: server,
   outdir,

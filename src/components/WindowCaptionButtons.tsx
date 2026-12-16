@@ -12,13 +12,17 @@ export function WindowCaptionButtons({ visible }: { visible: boolean }) {
     const controls = window.ogb?.windowControls;
     if (!controls) return;
     let alive = true;
-    void controls.state().then(({ maximized }) => {
-      if (alive) setMaximized(maximized);
-    });
-    const unsubscribe = controls.onMaximizedChanged((value) => setMaximized(value));
+    if (typeof controls.state === "function") {
+      void controls.state().then((res) => {
+        if (alive && res) setMaximized(Boolean(res.maximized));
+      }).catch(() => {});
+    }
+    const unsubscribe = typeof controls.onMaximizedChanged === "function"
+      ? controls.onMaximizedChanged((value) => setMaximized(Boolean(value)))
+      : undefined;
     return () => {
       alive = false;
-      unsubscribe();
+      unsubscribe?.();
     };
   }, []);
 
@@ -54,7 +58,10 @@ export function WindowCaptionButtons({ visible }: { visible: boolean }) {
         aria-label={maximized ? t("window.restore") : t("window.maximize")}
         title={maximized ? t("window.restore") : t("window.maximize")}
         className={captionButton}
-        onClick={() => void controls?.toggleMaximize()}
+        onClick={() => {
+          const fn = controls?.toggleMaximize ?? (controls as { maximize?: () => Promise<boolean> } | undefined)?.maximize;
+          void fn?.();
+        }}
       >
         {maximized ? <Copy size={11} /> : <Square size={11} />}
       </button>

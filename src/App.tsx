@@ -23,7 +23,6 @@ import { WindowFrameBar } from "@/components/WindowFrameBar";
 import {
   LazyFirstConversationTour,
   LazyGuidedTour,
-  LazyORINWelcome,
 } from "@/components/lazy-overlays";
 import {
   ActivityPanel,
@@ -36,7 +35,6 @@ import {
   preloadScreens,
 } from "@/components/lazy-screens";
 import { ForkPanel, GroupView, NoEngines } from "@/components/lazy-views";
-import { useWelcomeViewer } from "@/components/onboarding/welcome-viewer";
 import { isSettingsPage } from "@/components/settings/settings-pages";
 import { CrmShell } from "@/crm/components/CrmShell";
 import { ObjectSidebar, type CrmObjectId } from "@/crm/components/ObjectSidebar";
@@ -62,7 +60,7 @@ import {
 } from "@/lib/keyboard-shortcuts";
 import { effectiveLanguage, useLanguageChoice, usePageLanguage } from "@/lib/language-preference";
 import { useNotificationFeed } from "@/lib/notification-preferences";
-import { LOCAL_VIEWER, noEnginesDue } from "@/lib/onboarding";
+import { noEnginesDue } from "@/lib/onboarding";
 import { closeSidePanels } from "@/lib/page-open";
 import { phoneBackStep, phoneBackSteps } from "@/lib/phone-back";
 import {
@@ -83,8 +81,8 @@ import {
   useMediaQuery,
 } from "@/lib/use-media-query";
 import { OnboardingFlow } from "@/onboarding/OnboardingFlow";
-import { closeInbox, inboxVersion, useInboxLoader, useInboxPanel } from "@/state/inbox";
-import { api, openBot, StoreProvider } from "@/state/store";
+import { closeInbox, setInboxSupport, useInboxPanel } from "@/state/inbox";
+import { api, openBot, StoreProvider, type AppSettingsSection } from "@/state/store";
 import { useStoreRef } from "@/state/store-ref";
 import { sameFields, useStoreSelector } from "@/state/store-select";
 import { usePrefetchedSwitch, useReadAhead } from "@/state/use-thread-prefetch";
@@ -224,7 +222,6 @@ function OrinMainShell({ onNavigate }: { onNavigate: (path: string) => void }) {
   const language = effectiveLanguage(languageChoice, config?.language);
   usePageLanguage(language, Boolean(appSettingsOpen && isSettingsPage("appearance")));
 
-  const viewer = useWelcomeViewer() ?? LOCAL_VIEWER;
   const { capabilities } = useDesktopCapabilities();
   const { dragProps, noDragStyle } = useCaptionChrome();
   const framed = windowFramed(capabilities);
@@ -237,7 +234,6 @@ function OrinMainShell({ onNavigate }: { onNavigate: (path: string) => void }) {
   const chatBot = !group ? bot : null;
 
   const phoneLayout = useMediaQuery(PHONE_LAYOUT, false);
-  const inboxVer = useMemo(() => inboxVersion(bots) ?? "", [bots]);
   const externalSource = useMemo(() => ({ hydrated, read: store.state }), [hydrated, store.state]);
   const rememberedPlace = useMemo(
     () => ({ activeView, computerOpen, inspectorOpen, appSettingsOpen }),
@@ -246,7 +242,17 @@ function OrinMainShell({ onNavigate }: { onNavigate: (path: string) => void }) {
 
   useAppLoadSignal();
   useConnectLink(dispatch, false);
-  useInboxLoader(inboxVer);
+  // ORIN desktop does not ship the upstream Team Inbox backend; disable polling to avoid 404 loops.
+  useEffect(() => { setInboxSupport("no"); }, []);
+  useEffect(() => {
+    const subscribe = window.ogb?.onOpenAppSettings
+      ?? (window.ogb as { onOpenSettings?: (cb: (section?: string) => void) => () => void } | undefined)?.onOpenSettings;
+    if (typeof subscribe !== "function") return;
+    return subscribe((section) => {
+      const target = (section && section !== "general" ? section : "overview") as AppSettingsSection;
+      dispatch({ type: "toggleAppSettings", open: true, section: target });
+    });
+  }, [dispatch]);
   useExternalChatLinks(externalSource, dispatch);
   useDesktopNotificationOpens(externalSource, dispatch);
   useRememberedSidePanel(rememberedPlace, dispatch, { enabled: !phoneLayout, inspector: advanced });
@@ -458,7 +464,34 @@ function OrinMainShell({ onNavigate }: { onNavigate: (path: string) => void }) {
           {notice && <ChatNotice notice={notice} />}
 
           <div className="relative flex min-h-0 flex-1 overflow-hidden">
-            {noEngines ? (
+            {activeView === "routines" ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+                <h2 className="text-[18px] font-semibold text-ink">Automations</h2>
+                <p className="max-w-[420px] text-[13px] leading-5 text-ink-secondary">
+                  Scheduled background routines are not enabled in this desktop edition yet. Manage automated outbound sequences from CRM Campaigns.
+                </p>
+                <div className="mt-2 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate("/crm/campaigns")}
+                    className="rounded-lg bg-accent px-3.5 py-2 text-[13px] font-medium text-white hover:opacity-90"
+                  >
+                    Open CRM Campaigns
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = chatBot ?? bots.find((candidate) => !candidate.hidden);
+                      if (target) openBot(dispatch, target, showThreads);
+                      else dispatch({ type: "select", id: "" });
+                    }}
+                    className="rounded-lg border border-hairline px-3.5 py-2 text-[13px] font-medium text-ink-secondary hover:bg-raised hover:text-ink"
+                  >
+                    Back to chat
+                  </button>
+                </div>
+              </div>
+            ) : noEngines ? (
               <div className="flex min-w-0 flex-1 overflow-y-auto">
                 <NoEngines />
               </div>
@@ -500,7 +533,6 @@ function OrinMainShell({ onNavigate }: { onNavigate: (path: string) => void }) {
       )}
       <CommandPalette />
       <NewBotNameHost />
-      <LazyORINWelcome viewer={viewer} />
       <LazyGuidedTour />
       <LazyFirstConversationTour />
     </div>
@@ -523,43 +555,70 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
+
   // First-run boot gate: enforce License -> Parallax Engine Installer -> Welcome -> Onboarding
   useEffect(() => {
     if (bootChecked) return;
     let cancelled = false;
+    setBootError(null);
     void (async () => {
-      try {
-        const res = await serverFetch("/api/onboarding/status", { signal: AbortSignal.timeout(8_000) });
-        if (res.ok) {
-          const data = (await res.json()) as { licensed?: boolean; onboardingCompleted?: boolean };
-          if (!cancelled && !data.onboardingCompleted) {
-            window.history.replaceState(null, "", "/onboarding");
-            setRoute("/onboarding");
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const res = await serverFetch("/api/onboarding/status", { signal: AbortSignal.timeout(6_000) });
+          if (res.ok) {
+            const data = (await res.json()) as { licensed?: boolean; onboardingCompleted?: boolean };
+            if (!cancelled && !data.onboardingCompleted) {
+              window.history.replaceState(null, "", "/onboarding");
+              setRoute("/onboarding");
+            }
+            if (!cancelled) setBootChecked(true);
+            return;
           }
+        } catch {
+          // Retry once before showing a retry prompt instead of bypassing the onboarding gate.
         }
-      } catch {
-        // If status check fails momentarily, fall through gracefully
-      } finally {
-        if (!cancelled) setBootChecked(true);
+        if (attempt === 0 && !cancelled) {
+          await new Promise((r) => setTimeout(r, 700));
+        }
       }
+      if (!cancelled) setBootError("Could not reach the local ORIN server. Check that ORIN is running and try again.");
     })();
     return () => { cancelled = true; };
-  }, [bootChecked]);
+  }, [bootChecked, bootAttempt]);
 
   if (!bootChecked) {
     return (
       <div className="flex h-dvh w-screen flex-col items-center justify-center gap-3 bg-[#080A0F] text-slate-200">
-        <Loader2 size={20} className="animate-spin text-amber-300" />
-        <span className="font-mono text-[12px] tracking-[0.12em] text-slate-400 uppercase">Initializing ORIN…</span>
+        {bootError ? (
+          <>
+            <p className="max-w-[360px] text-center text-[13px] text-slate-300">{bootError}</p>
+            <button
+              type="button"
+              onClick={() => setBootAttempt((n) => n + 1)}
+              className="mt-1 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-1.5 text-[12px] font-medium text-slate-100 hover:bg-slate-800"
+            >
+              Retry
+            </button>
+          </>
+        ) : (
+          <>
+            <Loader2 size={20} className="animate-spin text-amber-300" />
+            <span className="font-mono text-[12px] tracking-[0.12em] text-slate-400 uppercase">Starting ORIN…</span>
+          </>
+        )}
       </div>
     );
   }
 
   if (route.startsWith("/onboarding")) {
     return (
-      <div className="h-dvh w-screen overflow-y-auto bg-app text-ink">
-        <OnboardingFlow onNavigate={navigate} onFinish={() => navigate("/")} />
-      </div>
+      <DesktopCapabilitiesProvider>
+        <div className="h-dvh w-screen overflow-y-auto bg-app text-ink">
+          <OnboardingFlow onNavigate={navigate} />
+        </div>
+      </DesktopCapabilitiesProvider>
     );
   }
 

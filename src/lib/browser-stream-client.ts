@@ -3,6 +3,7 @@
 // access, a viewer that may operate sizes the page while it only watches, a larger frame cap is sent in place and a
 // reconnect opens with the newest size and cap, and ORIN's own messages are passed on.
 
+import { DOCS_URL } from "./app-links";
 import { t } from "./i18n";
 import { serverFetch } from "./relay-server";
 
@@ -22,8 +23,7 @@ export type PreviewStreamHostSetup =
 export const PREVIEW_STREAM_LIBRARIES_COMMAND = "sudo env \"PATH=$PATH\" orin browser install --with-deps";
 /** What a container's operator sets to run its browser without Chrome's own sandbox. */
 export const PREVIEW_STREAM_SANDBOX_OFF = "ORIN_BROWSER_SANDBOX=0";
-export const PREVIEW_STREAM_SANDBOX_STEPS_URL =
-  "https://github.com/milind-soni/ORIN/blob/main/docs/deploy-vps.md#ubuntu-2404-browser-sandbox";
+export const PREVIEW_STREAM_SANDBOX_STEPS_URL = DOCS_URL;
 
 export type PreviewViewportSetting =
   | { readonly mode: "fill" }

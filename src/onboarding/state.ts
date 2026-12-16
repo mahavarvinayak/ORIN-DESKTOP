@@ -205,7 +205,9 @@ export function loadDraft(storage: DraftStorage = defaultDraftStorage()): Onboar
 
 export function saveDraft(draft: OnboardingDraft, storage: DraftStorage = defaultDraftStorage()): void {
   try {
-    storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+    // Never persist the plaintext license key in browser localStorage.
+    const { "license.key": _redacted, ...safeAnswers } = draft.answers;
+    storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ ...draft, answers: safeAnswers }));
   } catch {
     // A full or blocked storage never stops the flow: the reducer keeps the draft in memory.
   }

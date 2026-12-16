@@ -22,7 +22,7 @@ import {
 import type { ModelSelection } from "./contracts.ts";
 import { startInboundSyncLoop, stopInboundSyncLoop } from "./crm/inbound-loop.ts";
 import { getCrmService } from "./crm/service.ts";
-import { acquireDataDirLeaseForProcess } from "./data-dir-lease.ts";
+import { acquireDataDirLeaseForProcess, releaseOnceAtExit } from "./data-dir-lease.ts";
 import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import { createEmailService } from "./email/service.ts";
 import { editionStatus, licenseState, loadEnterpriseLayer } from "./enterprise.ts";
@@ -70,6 +70,7 @@ import { createLayerRoutes } from "./routes/layers.ts";
 import { engineProvisioningAllowed, engineProvisioningRoutes, licenseRoutes } from "./routes/license.ts";
 import { createMcpServerRoutes } from "./routes/mcp-servers.ts";
 import { onboardingRoutes } from "./routes/onboarding.ts";
+import { orinDesktopCompatRoutes } from "./routes/orin-desktop-compat.ts";
 import { ownMcpHttpRoutes } from "./routes/own-mcp-http.ts";
 import { createStatusRoutes } from "./routes/status.ts";
 import { dispatchRoutes, type RouteHandler } from "./routes/table.ts";
@@ -86,14 +87,19 @@ import { generateThreadTitle } from "./thread-title-generate.ts";
 import { ThreadStarters } from "./thread-starters.ts";
 import { workspaceDir } from "./workspace.ts";
 
-const DEFAULT_PORT = 9799;
-const PORT = Number(process.env.ORIN_PORT || process.env.PORT || DEFAULT_PORT);
+const DEFAULT_PORT = 9899;
+const EXPLICIT_PORT = Boolean(process.env.ORIN_PORT?.trim() || process.env.PORT?.trim());
+const INITIAL_PORT = Number(process.env.ORIN_PORT || process.env.PORT || DEFAULT_PORT);
+let PORT = Number.isInteger(INITIAL_PORT) && INITIAL_PORT > 0 && INITIAL_PORT < 65536 ? INITIAL_PORT : DEFAULT_PORT;
+let portFallbackAttempts = 0;
+const MAX_PORT_FALLBACK = 25;
 const DESKTOP_MANAGED = process.env.ORIN_DESKTOP_MANAGED === "1";
 const STATIC_DIR = process.env.ORIN_STATIC_DIR ? resolve(process.env.ORIN_STATIC_DIR) : null;
 const SESSION_COOKIE = "orin_session";
 
 ensureDirs();
-acquireDataDirLeaseForProcess(DATA_DIR);
+const releaseDataDirLease = releaseOnceAtExit(acquireDataDirLeaseForProcess(DATA_DIR));
+process.on("exit", releaseDataDirLease);
 
 const resolvedHardwareId = await hardwareId(orinHome());
 const ENVIRONMENT_ID = process.env.ORIN_ENV_ID || `orin-${resolvedHardwareId.slice(0, 12)}`;
@@ -442,14 +448,9 @@ const ROUTES: RouteHandler[] = [
     connectCardSettle: { services: () => {}, card: () => {} },
     settingsApps: {
       status: async (_auth, status) => ({ services: status }),
-      authorize: async (_auth, slug, alias) => {
-        const res = await composio.authorizeService(cfg, slug, alias);
-        return { status: 200, body: res };
-      },
-      remove: async (_auth, slug) => {
-        await composio.removeService(cfg, slug);
-        return { status: 200, body: { ok: true } };
-      },
+      // Return null on single-user desktop so connectors.ts delegates to ORIN Cloud Broker when local Composio is unset.
+      authorize: async () => null,
+      remove: async () => null,
     },
     appRefusal: () => null,
     routineHoldsConnections: () => {},
@@ -779,6 +780,7 @@ const ROUTES: RouteHandler[] = [
     mayChangeModel: () => true,
     reply: (id) => wireBot(store.bot(id)!),
   }),
+  orinDesktopCompatRoutes,
 ];
 
 const eventFeed = createEventFeed(upgrades, 25_000, (id) => sessions.isLive(id));
@@ -874,7 +876,23 @@ ensureOrinStarterAgents(store, { icp: readIcpProfile() });
 const server = createServer(handleRequest);
 upgrades.attach(server, handleRequest);
 
+server.on("error", (err: NodeJS.ErrnoException) => {
+  if ((err.code === "EADDRINUSE" || err.code === "EACCES") && !EXPLICIT_PORT && portFallbackAttempts < MAX_PORT_FALLBACK) {
+    const busyPort = PORT;
+    portFallbackAttempts += 1;
+    PORT += 1;
+    console.warn(`[orin] port ${busyPort} is unavailable (${err.code}); trying ${PORT}`);
+    setTimeout(() => server.listen(PORT, "127.0.0.1"), 50);
+    return;
+  }
+  console.error(`[orin] failed to listen on 127.0.0.1:${PORT}: ${err.message} (${err.code ?? "ERR"})`);
+  process.exit(1);
+});
+
 server.listen(PORT, "127.0.0.1", () => {
+  if (!process.env.ORIN_HARNESS_URL?.trim()) {
+    process.env.ORIN_HARNESS_URL = `http://127.0.0.1:${PORT}`;
+  }
   console.log(`orin server on http://127.0.0.1:${PORT}`);
   publishListenUrl(server, DATA_DIR);
   turnEngine.setFollowupsReady(true);
@@ -896,6 +914,7 @@ const shutdown = createGracefulShutdown({
     () => turnEngine.shutdown(),
     () => bus.flushWithin(2_000),
     () => new Promise<void>((resolve) => { server.close(() => resolve()); }),
+    () => releaseDataDirLease(),
   ],
   exit: (code) => process.exit(code),
 });

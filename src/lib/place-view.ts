@@ -143,7 +143,7 @@ export function openPlaceAction(
     case "see-plan": {
       const desktop = window.ogb?.remoteClient?.active ? undefined : window.ogb?.cloudAccount;
       if (desktop) { void desktop.openDashboard().catch(() => {}); return true; }
-      if (window.ogb?.cloudPlan) { void window.ogb.cloudPlan.manage().catch(() => {}); return true; }
+      if (window.ogb?.cloudPlan) { void window.ogb.cloudPlan?.manage?.().catch(() => {}); return true; }
       appSettings("cloudAccount");
       return true;
     }
