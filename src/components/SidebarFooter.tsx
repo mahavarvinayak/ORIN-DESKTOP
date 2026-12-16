@@ -1,9 +1,8 @@
-import { ChevronDown, ChevronRight, LayoutDashboard, Sparkles } from "lucide-react";
+import { ChevronDown, ChevronRight, LayoutDashboard } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { SidebarDensity } from "@/lib/sidebar-preferences";
-import { useStoreDispatch, useStoreSelector } from "@/state/store-select";
 
 import { SidebarConnectApps } from "./SidebarConnectApps";
 import { openDashboard, SidebarBottomButtons, SidebarFooterNav, useAutomationsNeedYou } from "./SidebarFooterNav";
@@ -30,25 +29,6 @@ export function useSimplePlace(): WorkspacePlace {
 export function SidebarPlaceStatus({ place, className }: { place: WorkspacePlace; className?: string }) {
   if (place.error) return <p role="alert" className={cn("text-[12px] text-danger", className)}>{place.error}</p>;
   return null;
-}
-
-function SimpleSkillsButton() {
-  const active = useStoreSelector((state) => state.activeView === "skills");
-  const dispatch = useStoreDispatch();
-  const label = t("sidebar.nav.skills");
-  return (
-    <button
-      type="button"
-      data-sidebar-nav="skills"
-      aria-pressed={active}
-      aria-label={label}
-      title={label}
-      onClick={() => dispatch({ type: "showSkills" })}
-      className={cn(SIMPLE_TOP_BUTTON, active && "bg-raised text-accent-text")}
-    >
-      <Sparkles size={16} aria-hidden="true" />
-    </button>
-  );
 }
 
 function SimpleDashboardButton() {
@@ -78,7 +58,6 @@ function SimpleSidebarFooter({ archived }: { archived?: ArchivedBots }) {
         <SidebarProfileMenu simple={account} />
         <SidebarConnectApps />
         <SimpleDashboardButton />
-        <SimpleSkillsButton />
         <UpdateIndicator />
       </div>
     </div>

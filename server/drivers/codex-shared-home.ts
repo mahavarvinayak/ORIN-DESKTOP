@@ -4,7 +4,7 @@
 // Codex, but ORIN's chats stay in its own home: the Codex and ChatGPT apps list every session in the person's home as
 // their history. Company Codex homes never come here: they stay fully separate.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { DATA_DIR } from "../config.ts";
@@ -69,8 +69,18 @@ function linkEntry(target: string, link: string, name: string): boolean {
   try {
     symlinkSync(target, link, process.platform === "win32" ? (folder ? "junction" : "file") : undefined);
   } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EPERM" && process.platform === "win32" && !folder) {
+      try {
+        linkSync(target, link);
+        return true;
+      } catch (hardErr) {
+        if ((hardErr as NodeJS.ErrnoException).code === "EEXIST") return true;
+        throw error;
+      }
+    }
     // Another turn of the same instance linked it first.
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    if (code !== "EEXIST") throw error;
   }
   return true;
 }

@@ -32,6 +32,7 @@ import { GEMINI_PRESET, GeminiServer, hasGeminiServer } from "./OpenAiCompatServ
 import { HiddenEngines, HiddenProviderRows, useHiddenProviders } from "./HiddenProviders";
 import { AdminOnly } from "./AdminOnly";
 import { modelgoOfferable, sponsorRowRaised } from "@/lib/modelgo-offer";
+import { isHiddenDisabledDriver, isNicheDevDriver } from "../../shared/ai-provider-presets";
 import { sameFields, useStoreActions, useStoreSelector } from "@/state/store-select";
 import { CustomProviderSettings } from "./CustomProviderSettings";
 
@@ -534,9 +535,9 @@ function SimpleEngines({ rows, isReady, renderEngine, more, accountsOnly = false
 }) {
   const [opened, setOpened] = useState<string | null>(null);
   // A hidden provider is gone from the instance list, so without these rows nothing in Settings brings it back.
-  const allHidden = useHiddenProviders(), hidden = accountsOnly ? [] : allHidden;
-  const featured = rows.filter((instance) => accountsOnly || isReady(instance) || instance.authentication !== undefined || hasGeminiServer([instance]));
-  const modelgo = offerModelgo && !accountsOnly ? rows.find((instance) => instance.driverKind === "modelgo") : undefined;
+  const allHidden = useHiddenProviders().filter((provider) => !isHiddenDisabledDriver(provider.driverKind)), hidden = accountsOnly ? [] : allHidden;
+  const featured = rows.filter((instance) => accountsOnly || isReady(instance) || (!isNicheDevDriver(instance) && (instance.authentication !== undefined || hasGeminiServer([instance]))));
+  const modelgo = offerModelgo && !accountsOnly ? rows.find((instance) => instance.driverKind === "modelgo" && isReady(instance)) : undefined;
   const others = rows.filter((instance) => !featured.includes(instance) && instance !== modelgo);
   // A hidden Gemini server comes back through its own hidden row; adding another would only make a second one.
   const gemini = offerGemini && !hidden.some((provider) => provider.driverKind === "openai-compat" && provider.displayName === GEMINI_PRESET.name);
@@ -590,7 +591,7 @@ function groupedAccounts(listed: InstanceInfo[]) {
  * Antigravity), for an owner or admin. */
 export function AiSignInSettings() {
   const state = useStoreSelector((s) => ({ instances: s.instances }), sameFields);
-  const { groups, groupOf, rows } = groupedAccounts(state.instances.filter((instance) => accountGroupOf(instance) !== null || (instance.driverKind === "antigravityAgent" && !instance.readOnly)));
+  const { groups, groupOf, rows } = groupedAccounts(state.instances.filter((instance) => !isHiddenDisabledDriver(instance.driverKind) && (accountGroupOf(instance) !== null || (instance.driverKind === "antigravityAgent" && !instance.readOnly))));
   const isReady = (instance: InstanceInfo) => { const group = groupOf(instance); return group ? accountsReady(groups.get(group)!) : engineReady(instance); };
   const renderEngine = (instance: InstanceInfo, bare = false) => {
     const group = groupOf(instance);
@@ -607,7 +608,7 @@ export function EnginesSettings({ simple = false, more }: { simple?: boolean; mo
   const state = useStoreSelector((s) => ({ instances: s.instances, policy: s.config?.managedPolicy }), sameFields);
   // Leaving Settings ends the "now uses the copy ORIN installed" lines.
   useEffect(() => forgetAppCopySwitches, []);
-  const listed = state.instances.filter((i) => i.readOnly || i.cli !== undefined || i.cliDefault !== undefined || i.snapshot.state === "unavailable" || isApiKeyEngine(i) || i.claudeEndpoint !== undefined || i.claudeBedrock !== undefined || i.codexEndpoint !== undefined);
+  const listed = state.instances.filter((i) => !isHiddenDisabledDriver(i.driverKind) && (i.readOnly || i.cli !== undefined || i.cliDefault !== undefined || i.snapshot.state === "unavailable" || isApiKeyEngine(i) || i.claudeEndpoint !== undefined || i.claudeBedrock !== undefined || i.codexEndpoint !== undefined));
   const { groups, groupOf, rows } = groupedAccounts(listed);
   // A hidden ordinary Claude instance takes its card, and the endpoint section inside it, away. A hosted
   // workspace lists every engine read-only and refuses instance changes, so there the section has no Add.

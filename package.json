@@ -19,11 +19,12 @@
     "build": "tsc -b && tsc -p tsconfig.server.json && vite build",
     "typecheck": "tsc -b && tsc -p tsconfig.server.json",
     "build:server": "tsc -p tsconfig.server.build.json && node scripts/bundle-server.mjs",
+    "build:updater": "node scripts/bundle-updater.mjs",
     "build:layers": "node scripts/prepare-public-layers.mjs",
     "test": "vitest run",
     "test:electron": "node --test \"electron/*.node-test.mjs\"",
-    "package:prepare": "pnpm build && pnpm build:server && pnpm build:layers && node scripts/harden-renderer.mjs",
-    "package:win": "pnpm package:prepare && electron-builder --win --publish never"
+    "package:prepare": "pnpm build && pnpm build:server && pnpm build:updater && pnpm build:layers && node scripts/harden-renderer.mjs",
+    "package:win": "pnpm package:prepare && node scripts/package-win.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.321",
@@ -98,6 +99,7 @@
     "@vitejs/plugin-react": "^4.7.0",
     "electron": "^43.8.13",
     "electron-builder": "^26.15.3",
+    "electron-updater": "^6.8.11",
     "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
     "javascript-obfuscator": "^5.12.0",

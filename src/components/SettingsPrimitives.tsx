@@ -11,7 +11,7 @@ const InCard = createContext(false);
 
 /** A card: radius 12 on the card fill, with its 0.5 px edge drawn as an inset hairline above the rows (a border this thin
  * is rounded up to a whole pixel on some screens, which made cards read heavier than their 0.5 px dividers). */
-export const SIMPLE_CARD = "settings-card relative rounded-[12px] bg-menu after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:shadow-[inset_0_0_0_0.5px_var(--settings-edge)] after:content-['']";
+export const SIMPLE_CARD = "settings-card relative rounded-[12px] bg-menu after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:shadow-[inset_0_0_0_1px_var(--settings-edge)] after:content-['']";
 
 export function Switch({
   checked,
@@ -57,7 +57,7 @@ export function Card({
   if (useContext(SettingsLook) && nested) {
     // Never a card in a card: a Card inside another is a titled part of it, set off by a divider.
     return (
-      <section className="flex flex-col gap-2 border-t-[0.5px] border-(--settings-edge) pt-4 first-of-type:border-t-0 first-of-type:pt-0" data-settings-subcard="">
+      <section className="flex flex-col gap-2 border-t border-(--settings-edge) pt-4 first-of-type:border-t-0 first-of-type:pt-0" data-settings-subcard="">
         {title && <h4 className="text-[13px] font-medium leading-[18px] text-ink">{title}</h4>}
         {subtitle && <p className="text-[13px] leading-[18px] text-ink-secondary">{subtitle}</p>}
         {children}
@@ -323,7 +323,7 @@ export function SettingsField({ label, children, hint }: { label: ReactNode; chi
 }
 /** A field's 0.5 px edge is an inset hairline, like a card's: a 0.5 px border is rounded up to a whole pixel on some
  * screens, which drew fields heavier than the cards and dividers around them. Keyboard focus is the 2 px ring. */
-export const FIELD_EDGE = "border-0 shadow-[inset_0_0_0_0.5px_var(--settings-edge,var(--color-hairline))]";
+export const FIELD_EDGE = "border-0 shadow-[inset_0_0_0_1px_var(--settings-edge,var(--color-hairline))]";
 export const SETTINGS_INPUT = `h-8 w-full rounded-lg ${FIELD_EDGE} bg-app px-2 text-[13px] leading-5 text-ink outline-none placeholder:text-ink-tertiary focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus disabled:opacity-40`;
 export const SETTINGS_INLINE_INPUT = `h-7 w-20 rounded-lg ${FIELD_EDGE} bg-app px-2 text-right text-[13px] leading-5 tabular-nums text-ink outline-none focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus disabled:opacity-40`;
 
@@ -336,7 +336,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, d
       {options.map((option) => (
         <button key={option.value} type="button" role="radio" aria-checked={value === option.value} disabled={disabled} onClick={() => onChange(option.value)}
           className={cn("h-6 cursor-pointer rounded-full disabled:cursor-default px-3 text-[13px] leading-5 transition-colors focus-visible:outline-2 focus-visible:outline-focus",
-            value === option.value ? "bg-menu font-medium text-ink shadow-[inset_0_0_0_0.5px_var(--settings-edge)]" : "text-ink-secondary hover:text-ink")}>
+            value === option.value ? "bg-menu font-medium text-ink shadow-[inset_0_0_0_1px_var(--settings-edge)]" : "text-ink-secondary hover:text-ink")}>
           {option.label}
         </button>
       ))}

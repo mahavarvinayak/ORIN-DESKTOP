@@ -156,53 +156,210 @@ export function killProcessTree(child: ChildHandle): void {
 
 export interface Downloader {
   download(url: string): Promise<Uint8Array>;
+  /** Optional mirror latency probe returning URLs ordered fastest-first. */
+  probe?(urls: readonly string[]): Promise<readonly string[]>;
 }
 
 export interface HttpResponseLike {
   ok: boolean;
   status: number;
+  body?: ReadableStream<Uint8Array> | null;
   arrayBuffer(): Promise<ArrayBuffer>;
 }
 
-export type FetchLike = (url: string) => Promise<HttpResponseLike>;
+export type FetchLike = (url: string, init?: RequestInit) => Promise<HttpResponseLike>;
 
-/** Rejects when `work` takes longer than `ms`. The work itself is not cancelled (FetchLike takes no signal). */
+class NonRetryableDownloadError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** Races HEAD requests across mirrors and places the fastest reachable URL first. */
+export async function probeFastestUrls(
+  urls: readonly string[],
+  fetchImpl: FetchLike,
+  timeoutMs = 3_000,
+): Promise<readonly string[]> {
+  if (urls.length <= 1) return urls;
+  const controllers = urls.map(() => new AbortController());
+  const timer = setTimeout(() => {
+    for (const c of controllers) c.abort();
+  }, timeoutMs);
+  timer.unref?.();
+  try {
+    const winner = await Promise.any(
+      urls.map(async (url, idx) => {
+        const res = await fetchImpl(url, { method: "HEAD", signal: controllers[idx]!.signal, redirect: "follow" });
+        if (!res.ok && (res.status < 200 || res.status >= 400)) {
+          throw new Error(`HEAD ${res.status}`);
+        }
+        return url;
+      }),
+    );
+    return [winner, ...urls.filter((u) => u !== winner)];
+  } catch {
+    return urls;
+  } finally {
+    clearTimeout(timer);
+    for (const c of controllers) {
+      if (!c.signal.aborted) c.abort();
+    }
+  }
+}
+
+/** Rejects when `work` takes longer than `ms`. */
 export function withDeadline<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms);
-    timer.unref?.();
   });
   return Promise.race([work, deadline]).finally(() => {
     if (timer) clearTimeout(timer);
   });
 }
 
-/** Wraps any fetch-shaped function; the caller decides which one production uses. Each attempt is bounded. */
-export function createFetchDownloader(fetchImpl: FetchLike, options: { timeoutMs?: number; attempts?: number } = {}): Downloader {
-  const timeoutMs = options.timeoutMs ?? 300_000;
+export interface FetchDownloaderOptions {
+  /** Total deadline per attempt in ms (default 180s). */
+  timeoutMs?: number;
+  /** Response-header / connect timeout in ms (default 15s). */
+  connectTimeoutMs?: number;
+  /** Idle stall timeout between streamed chunks in ms (default 30s). */
+  idleTimeoutMs?: number;
+  /** Retry count for transient failures (default 2). 4xx and 502 fail immediately. */
+  attempts?: number;
+  /** Race HEAD requests to pick the fastest mirror first (default true). */
+  probeMirrors?: boolean;
+  /** Timeout for mirror HEAD probe in ms (default 3s). */
+  probeTimeoutMs?: number;
+}
+
+async function readResponseWithIdleTimeout(
+  response: HttpResponseLike,
+  controller: AbortController,
+  idleTimeoutMs: number,
+  url: string,
+): Promise<Uint8Array> {
+  const reader = response.body && typeof response.body.getReader === "function" ? response.body.getReader() : null;
+  if (!reader) return new Uint8Array(await response.arrayBuffer());
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let idleTimer: NodeJS.Timeout | undefined;
+  let stallError: Error | null = null;
+  const resetIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      stallError = new Error(`download ${url} stalled for ${idleTimeoutMs}ms`);
+      controller.abort(stallError);
+      void reader.cancel(stallError).catch(() => {});
+    }, idleTimeoutMs);
+  };
+  try {
+    for (;;) {
+      if (stallError) throw stallError;
+      if (controller.signal.aborted) {
+        throw controller.signal.reason instanceof Error
+          ? controller.signal.reason
+          : new Error(`download ${url} aborted`);
+      }
+      resetIdle();
+      const { done, value } = await reader.read();
+      if (stallError) throw stallError;
+      if (controller.signal.aborted) {
+        throw controller.signal.reason instanceof Error
+          ? controller.signal.reason
+          : new Error(`download ${url} aborted`);
+      }
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    }
+  } finally {
+    if (idleTimer) clearTimeout(idleTimer);
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+/** Wraps any fetch-shaped function with AbortController connect/idle/total timeouts and fast-fail on 4xx/502. */
+export function createFetchDownloader(fetchImpl: FetchLike, options: FetchDownloaderOptions = {}): Downloader {
+  const timeoutMs = options.timeoutMs ?? 180_000;
+  const connectTimeoutMs = Math.min(options.connectTimeoutMs ?? 15_000, timeoutMs);
+  const idleTimeoutMs = Math.min(options.idleTimeoutMs ?? 30_000, timeoutMs);
   const attempts = Math.max(1, options.attempts ?? 2);
-  return {
+  const probeMirrors = options.probeMirrors ?? true;
+  const probeTimeoutMs = options.probeTimeoutMs ?? 3_000;
+  const downloader: Downloader = {
     download: async (url) => {
       let lastError: unknown;
       for (let attempt = 1; attempt <= attempts; attempt++) {
+        const controller = new AbortController();
+        let connectTimer: NodeJS.Timeout | undefined;
+        let totalTimer: NodeJS.Timeout | undefined;
+        let timedOutReason: string | null = null;
         try {
+          totalTimer = setTimeout(() => {
+            timedOutReason = `download ${url} timed out after ${timeoutMs}ms`;
+            controller.abort(new Error(timedOutReason));
+          }, timeoutMs);
+          connectTimer = setTimeout(() => {
+            timedOutReason = `connect to ${url} timed out after ${connectTimeoutMs}ms`;
+            controller.abort(new Error(timedOutReason));
+          }, connectTimeoutMs);
+
+          const response = await withDeadline(
+            fetchImpl(url, { signal: controller.signal, redirect: "follow" }),
+            connectTimeoutMs + 50,
+            `connect ${url}`,
+          );
+          clearTimeout(connectTimer);
+          connectTimer = undefined;
+
+          if (!response.ok) {
+            const msg = `download failed: HTTP ${response.status} for ${url}`;
+            if ((response.status >= 400 && response.status < 500) || response.status === 502) {
+              throw new NonRetryableDownloadError(response.status, msg);
+            }
+            throw new Error(msg);
+          }
+
           return await withDeadline(
-            (async () => {
-              const response = await fetchImpl(url);
-              if (!response.ok) throw new Error(`download failed: HTTP ${response.status} for ${url}`);
-              return new Uint8Array(await response.arrayBuffer());
-            })(),
-            timeoutMs,
+            readResponseWithIdleTimeout(response, controller, idleTimeoutMs, url),
+            timeoutMs + 50,
             `download ${url}`,
           );
         } catch (error) {
-          lastError = error;
+          if (error instanceof NonRetryableDownloadError) throw error;
+          if (timedOutReason) {
+            lastError = new Error(timedOutReason);
+          } else if (controller.signal.aborted && controller.signal.reason instanceof Error) {
+            lastError = controller.signal.reason;
+          } else {
+            lastError = error;
+          }
+          if (!controller.signal.aborted) controller.abort();
+        } finally {
+          if (connectTimer) clearTimeout(connectTimer);
+          if (totalTimer) clearTimeout(totalTimer);
         }
       }
       throw lastError instanceof Error ? lastError : new Error(`download failed for ${url}`);
     },
   };
+  if (probeMirrors) {
+    downloader.probe = (urls) => probeFastestUrls(urls, fetchImpl, probeTimeoutMs);
+  }
+  return downloader;
 }
 
 export type InstallFailureReason = "size-mismatch" | "checksum-mismatch";
@@ -261,8 +418,11 @@ export async function downloadVerified(
   expectedSha256: string,
   expectedSize: number,
 ): Promise<VerifiedDownloadResult> {
-  const candidates = orderedUrls(urls);
-  if (candidates.length === 0) throw new Error("no download URL was given");
+  const rawCandidates = orderedUrls(urls);
+  if (rawCandidates.length === 0) throw new Error("no download URL was given");
+  const candidates = rawCandidates.length > 1 && downloader.probe
+    ? await downloader.probe(rawCandidates)
+    : rawCandidates;
   const expectedDigest = expectedSha256.toLowerCase();
   let verification: { reason: InstallFailureReason; detail: string } | undefined;
   let lastError: unknown;
@@ -362,14 +522,29 @@ export function ensureVenv(
   return runner.run(uvBin, ["venv", "--python", pythonVersion, venvPath]);
 }
 
+export interface PythonInstallOptions {
+  preferBinary?: boolean;
+  indexUrl?: string;
+}
+
 export function installPythonPackages(
   runner: ProcessRunner,
   uvBin: string,
   venvPath: string,
   specs: readonly string[],
+  options: PythonInstallOptions = {},
 ): Promise<ProcessOutcome> {
   if (specs.length === 0) {
     return Promise.resolve({ code: 0, stdout: "", stderr: "", timedOut: false, signal: null });
   }
-  return runner.run(uvBin, ["pip", "install", "--python", venvPath, ...specs]);
+  const args = ["pip", "install", "--python", venvPath];
+  if (options.preferBinary ?? process.platform === "win32") {
+    args.push("--prefer-binary");
+  }
+  const indexUrl = options.indexUrl ?? process.env.ORIN_PIP_INDEX_URL?.trim();
+  if (indexUrl) {
+    args.push("--default-index", indexUrl);
+  }
+  args.push(...specs);
+  return runner.run(uvBin, args);
 }

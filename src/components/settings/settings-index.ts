@@ -37,9 +37,9 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
   {
     id: "ai",
     owner: "orin",
-    label: "Engines & Harness",
+    label: "AI & Models",
     icon: Sparkles,
-    synonyms: ["engines", "ai", "claude", "codex", "antigravity", "gemini", "opencode", "ollama", "api", "keys", "harness"],
+    synonyms: ["engines", "models", "ai", "claude", "codex", "antigravity", "gemini", "opencode", "ollama", "api", "keys", "harness"],
     when: () => true,
   },
   {
@@ -53,9 +53,9 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
   {
     id: "bots",
     owner: "orin",
-    label: "CRM & Layers",
+    label: "CRM & Tools",
     icon: Layers,
-    synonyms: ["crm", "layers", "icp", "pipeline", "jobspy", "maps", "harvester", "uv", "scraping"],
+    synonyms: ["crm", "tools", "layers", "icp", "pipeline", "jobspy", "maps", "harvester", "uv", "scraping"],
     when: () => true,
   },
   {

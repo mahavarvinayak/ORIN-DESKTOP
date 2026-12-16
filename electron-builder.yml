@@ -17,6 +17,7 @@ files:
   - electron/**
   - "!electron/**/*.test.*"
   - "!**/node_modules/**"
+  - dist-electron/updater-lib.cjs
   - src/locales/en.json
   - package.json
 
@@ -52,6 +53,8 @@ win:
     - target: nsis
       arch: x64
   icon: build/icon.ico
+  # Set to true once signed with a Windows code-signing certificate or distributed via MSIX.
+  verifyUpdateCodeSignature: false
 
 nsis:
   oneClick: false

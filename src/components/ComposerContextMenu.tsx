@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
-import { Gauge, RotateCcw, Shrink } from "lucide-react";
+import { RotateCcw, Shrink } from "lucide-react";
 
 import { usePopoverDismiss } from "@/hooks/use-popover-dismiss";
 import { cn } from "@/lib/cn";
@@ -218,14 +218,19 @@ export function ComposerContextMenu({ bot, group, members, className, handle }: 
   const fullest = group
     ? roomContextReadings(group, members ?? []).map((entry) => entry.reading).sort((a, b) => (b.percent ?? 0) - (a.percent ?? 0))[0]
     : contextReading(breakdown?.tokens, breakdown?.window) ?? contextReading(context?.tokens, context?.window);
-  const name = fullest?.percent === undefined ? t("contextMenu.title") : t("contextMenu.button", { percent: fullest.percent });
+  const percent = fullest?.percent;
+  const showTrigger = advanced && percent !== undefined;
+  if (!showTrigger && !open) return null;
+  const name = percent === undefined ? t("contextMenu.title") : t("contextMenu.button", { percent });
   return (
     <span ref={root} data-composer-context className="relative flex shrink-0">
-      <button ref={trigger} type="button" aria-label={name} title={name} aria-haspopup="dialog" aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-        className={cn("flex shrink-0 items-center justify-center rounded-full", className, fullest && TONE_INK[fullest.tone], open && "bg-ink/[0.09] text-ink")}>
-        {fullest?.percent === undefined ? <Gauge size={16} /> : <ContextRing percent={fullest.percent} />}
-      </button>
+      {showTrigger && (
+        <button ref={trigger} type="button" aria-label={name} title={name} aria-haspopup="dialog" aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          className={cn("flex shrink-0 items-center justify-center rounded-full", className, fullest && TONE_INK[fullest.tone], open && "bg-ink/[0.09] text-ink")}>
+          <ContextRing percent={percent} />
+        </button>
+      )}
       {open && (
         <div ref={panel} role="dialog" tabIndex={-1} aria-label={t("contextMenu.title")} data-context-panel
           className={cn("animate-menu-in absolute bottom-full end-0 z-50 mb-2 max-h-[min(28rem,calc(100dvh-8rem))] w-72 min-w-0 max-w-[calc(100vw-1.5rem)] outline-none", PANEL_WRAP, MENU_SHEET)}>

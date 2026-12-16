@@ -6,6 +6,7 @@ import { type InstanceInfo } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { sponsorRowRaised } from "@/lib/modelgo-offer";
+import { isNicheDevDriver } from "../../shared/ai-provider-presets";
 import { InstanceProviderMark } from "./ProviderIcons";
 import { useStoreActions } from "@/state/store-select";
 import { cliUpdateStatus, useCliUpdate } from "./CliUpdates";
@@ -98,15 +99,28 @@ export function EngineSections({ instances, renderEngine, isReady = engineReady,
   return <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,280px),1fr))] items-start gap-3">
     {[true, false].flatMap((ready) => {
       const listed = instances.filter((instance) => isReady(instance) === ready);
-      const rows = offerModelgo ? sponsorRowRaised(listed, listed.find((instance) => instance.driverKind === "modelgo"), (instance) => instance.driverKind === "grokBuild") : listed;
+      const rows = ready && offerModelgo ? sponsorRowRaised(listed, listed.find((instance) => instance.driverKind === "modelgo"), (instance) => instance.driverKind === "grokBuild") : listed;
       if (!rows.length) return [];
+      const mainRows = ready ? rows : rows.filter((instance) => !isNicheDevDriver(instance));
+      const devRows = ready ? [] : rows.filter((instance) => isNicheDevDriver(instance));
       const label = t(ready ? "onboarding.engines.ready" : "onboarding.engines.needsSetup");
       return [
         <div key={`heading-${ready}`} className={cn("col-span-full flex items-center justify-between gap-3 px-4", !ready && instances.some(isReady) && "mt-4")}>
           <h2 className="text-[12px] font-semibold text-ink-secondary">{label}</h2>
           <span className="text-[11px] tabular-nums text-ink-secondary">{t(rows.length === 1 ? "engines.library.countOne" : "engines.library.count", { count: rows.length })}</span>
         </div>,
-        ...rows.map((instance) => <div key={instance.instanceId} className="contents">{renderEngine(instance)}</div>),
+        ...mainRows.map((instance) => <div key={instance.instanceId} className="contents">{renderEngine(instance)}</div>),
+        ...(devRows.length > 0 ? [
+          <details key="niche-dev-tools" className="col-span-full mt-2 rounded-xl border border-hairline/70 bg-panel/40">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-[12.5px] font-medium text-ink-secondary hover:text-ink">
+              <span>More developer tools ({devRows.length})</span>
+              <ChevronDown size={14} aria-hidden="true" className="shrink-0" />
+            </summary>
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,280px),1fr))] items-start gap-3 border-t border-hairline/50 p-3">
+              {devRows.map((instance) => <div key={instance.instanceId} className="contents">{renderEngine(instance)}</div>)}
+            </div>
+          </details>,
+        ] : []),
       ];
     })}
     {instances.length === 0 && <p className="col-span-full py-4 text-[13px] text-ink-secondary">{t("engines.none")}</p>}

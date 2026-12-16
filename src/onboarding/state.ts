@@ -56,11 +56,11 @@ export function stepIndex(step: OnboardingStep): number {
 
 /** The first step has nowhere to go back to; the summary has nothing left to skip. */
 export function canGoBack(draft: OnboardingDraft): boolean {
-  return draft.step !== "license";
+  return draft.step !== "license" && draft.step !== "installer";
 }
 
 export function canSkip(draft: OnboardingDraft): boolean {
-  return draft.step !== "summary";
+  return draft.step !== "summary" && draft.step !== "license" && draft.step !== "installer";
 }
 
 function withOutcome(draft: OnboardingDraft, step: OnboardingStep, outcome: StepOutcome): Record<OnboardingStep, StepOutcome> {
@@ -75,8 +75,13 @@ function advance(draft: OnboardingDraft, outcome: Exclude<StepOutcome, "todo" | 
 
 export function draftReducer(draft: OnboardingDraft, action: OnboardingAction): OnboardingDraft {
   switch (action.type) {
-    case "go":
-      return action.step === draft.step ? draft : { ...draft, step: action.step, error: undefined };
+    case "go": {
+      if (action.step === draft.step) return draft;
+      const targetIdx = stepIndex(action.step);
+      if (draft.outcomes.license !== "done" && targetIdx > stepIndex("license")) return draft;
+      if (draft.outcomes.installer !== "done" && targetIdx > stepIndex("installer")) return draft;
+      return { ...draft, step: action.step, error: undefined };
+    }
     case "next":
       return advance(draft, "done");
     case "back": {
@@ -86,16 +91,9 @@ export function draftReducer(draft: OnboardingDraft, action: OnboardingAction): 
     }
     case "skip":
       if (!canSkip(draft)) return draft;
-      if (draft.step === "license") {
-        return {
-          ...draft,
-          step: "welcome",
-          outcomes: { ...draft.outcomes, license: "skipped", installer: "skipped" },
-          error: undefined,
-        };
-      }
       return advance(draft, "skipped");
     case "skipAll": {
+      if (draft.outcomes.license !== "done" || draft.outcomes.installer !== "done") return draft;
       const outcomes = { ...draft.outcomes };
       for (const step of ONBOARDING_STEPS) {
         if (step !== "summary" && outcomes[step] !== "done") outcomes[step] = "skipped";

@@ -1,26 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, KeyRound, Plus, RefreshCw } from "lucide-react";
 import { InstanceProviderMark } from "@/components/ProviderIcons";
+import { UniversalApiConnectCard } from "@/components/UniversalApiConnectCard";
+import { isHiddenDisabledDriver, isNicheDevDriver } from "../../../shared/ai-provider-presets";
 import { cn } from "@/lib/cn";
 import { serverFetch } from "@/lib/relay-server";
 import { installCommandFor, type EngineInstall } from "@/state/engine-install";
-import { FIELD_CLASS, PRIMARY_BUTTON, QUIET_BUTTON, Spinner, StepActions, StepHeading } from "./step-ui";
-
-const API_KEY_PRESETS = [
-  { id: "openai", label: "OpenAI", url: "https://api.openai.com/v1", defaultModel: "gpt-4o", placeholder: "sk-..." },
-  { id: "openrouter", label: "OpenRouter", url: "https://openrouter.ai/api/v1", defaultModel: "anthropic/claude-sonnet-4", placeholder: "sk-or-v1-..." },
-  { id: "gemini", label: "Google Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai", defaultModel: "gemini-2.5-pro", placeholder: "AIza..." },
-  { id: "groq", label: "Groq", url: "https://api.groq.com/openai/v1", defaultModel: "llama-3.3-70b-versatile", placeholder: "gsk_..." },
-  { id: "deepseek", label: "DeepSeek", url: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat", placeholder: "sk-..." },
-  { id: "custom", label: "Custom OpenAI-Compatible", url: "", defaultModel: "", placeholder: "sk-..." },
-] as const;
+import { PRIMARY_BUTTON, QUIET_BUTTON, Spinner, StepActions, StepHeading } from "./step-ui";
 
 export const AGENT_PROVIDERS = [
   { id: "claude", name: "Claude", maker: "Anthropic" },
   { id: "codex", name: "Codex", maker: "OpenAI" },
   { id: "opencode", name: "OpenCode", maker: "Open source" },
   { id: "antigravity", name: "Antigravity", maker: "Google" },
-  { id: "freebuff", name: "Freebuff", maker: "Free tier" },
   { id: "other", name: "Other ways", maker: "Bring your own model" },
 ] as const;
 
@@ -36,7 +28,6 @@ export function agentProviderForDriver(driverKind: string): AgentProviderId {
     case "codex": return "codex";
     case "opencodeGo": return "opencode";
     case "antigravityAgent": return "antigravity";
-    case "freebuff": return "freebuff";
     default: return "other";
   }
 }
@@ -155,7 +146,7 @@ function parseInstance(value: unknown): AgentInstance | null {
 
 function instancesOf(body: unknown): AgentInstance[] | null {
   if (!isRecord(body) || !Array.isArray(body.instances)) return null;
-  return body.instances.map(parseInstance).filter((instance): instance is AgentInstance => instance !== null);
+  return body.instances.map(parseInstance).filter((instance): instance is AgentInstance => instance !== null && !isHiddenDisabledDriver(instance.driverKind));
 }
 
 function statusLine(instance: AgentInstance): string {
@@ -171,13 +162,6 @@ export function AgentStep({ provider, instanceId = null, onSelect, onNext, onSki
   const [test, setTest] = useState<TestState>({ kind: "idle" });
   const [connectOpen, setConnectOpen] = useState(false);
   const [apiPanelOpen, setApiPanelOpen] = useState(false);
-  const [apiPresetId, setApiPresetId] = useState<(typeof API_KEY_PRESETS)[number]["id"]>("openai");
-  const [apiName, setApiName] = useState("OpenAI");
-  const [apiUrl, setApiUrl] = useState("https://api.openai.com/v1");
-  const [apiKey, setApiKey] = useState("");
-  const [apiModel, setApiModel] = useState("gpt-4o");
-  const [apiBusy, setApiBusy] = useState(false);
-  const [apiError, setApiError] = useState<string | null>(null);
   const [apiSuccess, setApiSuccess] = useState<string | null>(null);
   const listRequest = useRef(0);
   const testRequest = useRef(0);
@@ -266,59 +250,6 @@ export function AgentStep({ provider, instanceId = null, onSelect, onNext, onSki
     }
   };
 
-  const selectPreset = (presetId: (typeof API_KEY_PRESETS)[number]["id"]) => {
-    setApiPresetId(presetId);
-    const preset = API_KEY_PRESETS.find((p) => p.id === presetId);
-    if (preset) {
-      setApiName(preset.id === "custom" ? "Custom API" : preset.label);
-      setApiUrl(preset.url);
-      setApiModel(preset.defaultModel);
-    }
-    setApiError(null);
-  };
-
-  const connectApiKey = async () => {
-    const trimmedName = apiName.trim();
-    const trimmedUrl = apiUrl.trim();
-    const trimmedKey = apiKey.trim();
-    if (!trimmedName || !trimmedUrl || !trimmedKey) {
-      setApiError("Enter provider name, base URL, and API key.");
-      return;
-    }
-    setApiBusy(true);
-    setApiError(null);
-    setApiSuccess(null);
-    try {
-      const response = await serverFetch("/api/instances/openai-compat", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          displayName: trimmedName,
-          url: trimmedUrl,
-          key: trimmedKey,
-          ...(apiModel.trim() ? { models: [apiModel.trim()] } : {}),
-        }),
-      });
-      const body: unknown = await response.json().catch(() => null);
-      if (!response.ok) {
-        setApiError(messageOf(body) ?? `Could not add API key (${response.status}).`);
-        return;
-      }
-      const newId = isRecord(body) && typeof body.instanceId === "string" ? body.instanceId : null;
-      setApiKey("");
-      setApiSuccess(`Connected ${trimmedName}!`);
-      setApiPanelOpen(false);
-      await load();
-      if (newId) {
-        onSelect({ instanceId: newId, provider: "other", name: trimmedName });
-      }
-    } catch {
-      setApiError("Couldn't reach the server. Check your connection and try again.");
-    } finally {
-      setApiBusy(false);
-    }
-  };
-
   const connectCommand = selected
     ? agentGroup(selected) === "missing"
       ? installCommandFor(selected.install)
@@ -347,12 +278,12 @@ export function AgentStep({ provider, instanceId = null, onSelect, onNext, onSki
             </span>
             <div className="min-w-0">
               <p className="text-[13px] font-semibold text-ink">Connect with an API Key</p>
-              <p className="text-[11px] text-ink-tertiary">OpenAI, OpenRouter, Gemini, Groq, DeepSeek, or any custom endpoint — no CLI needed.</p>
+              <p className="text-[11px] text-ink-tertiary">Pick from 36 built-in providers (OpenAI, Gemini, NVIDIA NIM, Groq, Sarvam, Ollama) or any custom URL — no CLI needed.</p>
             </div>
           </div>
           <button
             type="button"
-            onClick={() => { setApiPanelOpen((v) => !v); setApiError(null); }}
+            onClick={() => { setApiPanelOpen((v) => !v); setApiSuccess(null); }}
             className={QUIET_BUTTON}
           >
             <Plus size={14} aria-hidden="true" />
@@ -365,87 +296,18 @@ export function AgentStep({ provider, instanceId = null, onSelect, onNext, onSki
         ) : null}
 
         {apiPanelOpen ? (
-          <div className="mt-3.5 space-y-3 border-t border-hairline pt-3.5">
-            <div className="flex flex-wrap gap-1.5">
-              {API_KEY_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => selectPreset(preset.id)}
-                  className={cn(
-                    "rounded-lg border px-2.5 py-1 text-[12px] font-medium transition-colors",
-                    apiPresetId === preset.id
-                      ? "border-accent bg-accent/15 text-ink"
-                      : "border-hairline bg-panel text-ink-secondary hover:text-ink",
-                  )}
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <div>
-                <label htmlFor="orin-api-name" className="text-[12px] font-medium text-ink">Display Name</label>
-                <input
-                  id="orin-api-name"
-                  type="text"
-                  value={apiName}
-                  onChange={(e) => setApiName(e.target.value)}
-                  placeholder="OpenAI"
-                  className={FIELD_CLASS}
-                />
-              </div>
-              <div>
-                <label htmlFor="orin-api-model" className="text-[12px] font-medium text-ink">Default Model (optional)</label>
-                <input
-                  id="orin-api-model"
-                  type="text"
-                  value={apiModel}
-                  onChange={(e) => setApiModel(e.target.value)}
-                  placeholder="gpt-4o"
-                  className={FIELD_CLASS}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label htmlFor="orin-api-url" className="text-[12px] font-medium text-ink">Base URL</label>
-              <input
-                id="orin-api-url"
-                type="url"
-                value={apiUrl}
-                onChange={(e) => setApiUrl(e.target.value)}
-                placeholder="https://api.openai.com/v1"
-                className={FIELD_CLASS}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="orin-api-key" className="text-[12px] font-medium text-ink">API Key</label>
-              <input
-                id="orin-api-key"
-                type="password"
-                value={apiKey}
-                autoComplete="off"
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder={API_KEY_PRESETS.find((p) => p.id === apiPresetId)?.placeholder ?? "sk-..."}
-                className={FIELD_CLASS}
-              />
-            </div>
-
-            {apiError ? <p role="alert" className="text-[12px] text-danger">{apiError}</p> : null}
-
-            <div className="flex justify-end">
-              <button
-                type="button"
-                disabled={apiBusy || !apiKey.trim() || !apiUrl.trim()}
-                onClick={() => void connectApiKey()}
-                className={PRIMARY_BUTTON}
-              >
-                {apiBusy ? <><Spinner />Connecting…</> : "Save & Select API"}
-              </button>
-            </div>
+          <div className="mt-3.5 border-t border-hairline pt-3.5">
+            <UniversalApiConnectCard
+              compact
+              onConnected={async (added) => {
+                setApiPanelOpen(false);
+                if (added) setApiSuccess(`Connected ${added.displayName}!`);
+                await load();
+                if (added?.instanceId) {
+                  onSelect({ instanceId: added.instanceId, provider: "other", name: added.displayName });
+                }
+              }}
+            />
           </div>
         ) : null}
       </div>
@@ -488,54 +350,70 @@ export function AgentStep({ provider, instanceId = null, onSelect, onNext, onSki
         </div>
       ) : null}
 
-      {list.kind === "loaded" && list.instances.length > 0 ? (
-        <div className="mt-4 space-y-5">
-          {GROUPS.map((group) => {
-            const rows = list.instances
-              .filter((instance) => agentGroup(instance) === group.id)
-              .sort((a, b) => a.displayName.localeCompare(b.displayName));
-            if (rows.length === 0) return null;
-            return (
-              <section key={group.id} aria-labelledby={`orin-agent-group-${group.id}`}>
-                <h2 id={`orin-agent-group-${group.id}`} className="text-[12px] font-medium uppercase tracking-wide text-ink-tertiary">
-                  {group.title}
-                </h2>
-                <div role="group" aria-label={group.title} className="mt-2 grid grid-cols-1 gap-2">
-                  {rows.map((instance) => {
-                    const isSelected = instance.instanceId === instanceId;
-                    return (
-                      <button
-                        key={instance.instanceId}
-                        type="button"
-                        data-agent-instance={instance.instanceId}
-                        aria-pressed={isSelected}
-                        onClick={() => onSelect({
-                          instanceId: instance.instanceId,
-                          provider: agentProviderForDriver(instance.driverKind),
-                          name: instance.displayName,
-                        })}
-                        className={cn(
-                          "flex min-h-16 items-center gap-3 rounded-xl border px-3 py-2.5 text-start transition-colors focus-visible:outline-2 focus-visible:outline-focus",
-                          isSelected ? "border-accent bg-accent/10" : "border-hairline hover:bg-ink/[0.04]",
-                        )}
-                      >
-                        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-hairline/60 bg-panel">
-                          <InstanceProviderMark instance={{ driverKind: instance.driverKind }} size={20} />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[14px] font-medium text-ink">{instance.displayName}</span>
-                          <span className="mt-0.5 block truncate text-[12px] leading-4 text-ink-tertiary">{statusLine(instance)}</span>
-                        </span>
-                        <Check className={cn("size-4 shrink-0 text-accent", isSelected ? "opacity-100" : "opacity-0")} aria-hidden="true" />
-                      </button>
-                    );
-                  })}
+      {list.kind === "loaded" && list.instances.length > 0 ? (() => {
+        const isTucked = (instance: AgentInstance) =>
+          agentGroup(instance) !== "ready" && isNicheDevDriver(instance) && instance.instanceId !== instanceId;
+        const renderRow = (instance: AgentInstance) => {
+          const isSelected = instance.instanceId === instanceId;
+          return (
+            <button
+              key={instance.instanceId}
+              type="button"
+              data-agent-instance={instance.instanceId}
+              aria-pressed={isSelected}
+              onClick={() => onSelect({
+                instanceId: instance.instanceId,
+                provider: agentProviderForDriver(instance.driverKind),
+                name: instance.displayName,
+              })}
+              className={cn(
+                "flex min-h-16 items-center gap-3 rounded-xl border px-3 py-2.5 text-start transition-colors focus-visible:outline-2 focus-visible:outline-focus",
+                isSelected ? "border-accent bg-accent/10" : "border-hairline hover:bg-ink/[0.04]",
+              )}
+            >
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-hairline/60 bg-panel">
+                <InstanceProviderMark instance={{ driverKind: instance.driverKind }} size={20} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[14px] font-medium text-ink">{instance.displayName}</span>
+                <span className="mt-0.5 block truncate text-[12px] leading-4 text-ink-tertiary">{statusLine(instance)}</span>
+              </span>
+              <Check className={cn("size-4 shrink-0 text-accent", isSelected ? "opacity-100" : "opacity-0")} aria-hidden="true" />
+            </button>
+          );
+        };
+        const tucked = list.instances.filter(isTucked).sort((a, b) => a.displayName.localeCompare(b.displayName));
+        return (
+          <div className="mt-4 space-y-5">
+            {GROUPS.map((group) => {
+              const rows = list.instances
+                .filter((instance) => agentGroup(instance) === group.id && !isTucked(instance))
+                .sort((a, b) => a.displayName.localeCompare(b.displayName));
+              if (rows.length === 0) return null;
+              return (
+                <section key={group.id} aria-labelledby={`orin-agent-group-${group.id}`}>
+                  <h2 id={`orin-agent-group-${group.id}`} className="text-[12px] font-medium uppercase tracking-wide text-ink-tertiary">
+                    {group.title}
+                  </h2>
+                  <div role="group" aria-label={group.title} className="mt-2 grid grid-cols-1 gap-2">
+                    {rows.map(renderRow)}
+                  </div>
+                </section>
+              );
+            })}
+            {tucked.length > 0 ? (
+              <details className="rounded-xl border border-hairline/80 bg-panel/40 px-3 py-2">
+                <summary className="cursor-pointer select-none text-[12.5px] font-medium text-ink-secondary hover:text-ink">
+                  More developer tools ({tucked.length})
+                </summary>
+                <div role="group" aria-label="More developer tools" className="mt-2.5 grid grid-cols-1 gap-2">
+                  {tucked.map(renderRow)}
                 </div>
-              </section>
-            );
-          })}
-        </div>
-      ) : null}
+              </details>
+            ) : null}
+          </div>
+        );
+      })() : null}
 
       <div className="mt-5 rounded-xl border border-hairline px-3 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

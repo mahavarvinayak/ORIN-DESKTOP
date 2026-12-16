@@ -28,7 +28,10 @@ export function createEventFeed(upgrades: Upgrades, everyMs: number, sessionLive
       } });
       return;
     }
-    if (auth.kind !== "session" || auth.via !== "cookie" || !req.headers.origin || !isSameOrigin(req) || !live()) {
+    const allowed = auth.kind === "loopback"
+      ? isSameOrigin(req)
+      : auth.kind === "session" && auth.via === "cookie" && Boolean(req.headers.origin) && isSameOrigin(req);
+    if (!allowed || !live()) {
       res.writeHead(403).end();
       return;
     }
@@ -45,7 +48,8 @@ export function createEventFeed(upgrades: Upgrades, everyMs: number, sessionLive
         ws.terminate();
       };
       const send = (kind: string, json: string, id?: string): boolean => {
-        if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > SSE_MAX_BUFFERED_BYTES || auth.session.expiresAt <= Date.now()) {
+        const expired = auth.kind === "session" && auth.session.expiresAt <= Date.now();
+        if (ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > SSE_MAX_BUFFERED_BYTES || expired) {
           close();
           return false;
         }

@@ -4,7 +4,8 @@ import { HermesMark } from "./HermesMark";
 import { CursorMark } from "./CursorMark";
 import { GrokBotMark } from "./GrokBotMark";
 import type { InstanceInfo } from "@/state/store";
-import type { ProviderIconPreset } from "../../shared/provider-icon";
+import { AI_PROVIDER_PRESETS } from "../../shared/ai-provider-presets";
+import { modelProviderPreset, type ProviderIconPreset } from "../../shared/provider-icon";
 import { FADED_PROVIDER_MARK, providerMarkTone } from "./provider-mark-fade";
 
 export { HermesMark, CursorMark, GrokBotMark };
@@ -175,14 +176,150 @@ export function ModelgoMark({ size = 16, className }: IconProps) {
   </svg>;
 }
 
+function ApiEndpointMark({ size = 16, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={cn("text-ink-secondary", className)} aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 0 0 18M12 3a13.5 13.5 0 0 1 0 18" />
+    </svg>
+  );
+}
+
+function LocalServerMark({ size = 16, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={cn("text-ink-secondary", className)} aria-hidden="true">
+      <rect x="3" y="4" width="18" height="6" rx="1.5" />
+      <rect x="3" y="14" width="18" height="6" rx="1.5" />
+      <circle cx="7" cy="7" r="0.75" fill="currentColor" stroke="none" />
+      <circle cx="7" cy="17" r="0.75" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+const PRESET_ID_ALIASES: Readonly<Record<string, ProviderIconPreset>> = {
+  "qwen-intl": "qwen",
+  "qwen-workspace": "qwen",
+  "ollama-cloud": "ollama",
+  kimi: "moonshot",
+  claude: "anthropic",
+  grok: "xai",
+  glm: "zai",
+};
+
+/** Maps a preset or provider catalog id (e.g. "gemini", "qwen-intl", "ollama-cloud") to its built-in logo preset. */
+export function providerPresetForId(id: string | undefined): ProviderIconPreset | null {
+  const raw = id?.trim().toLowerCase();
+  if (!raw) return null;
+  if (Object.hasOwn(PRESET_ID_ALIASES, raw)) return PRESET_ID_ALIASES[raw];
+  return modelProviderPreset(raw);
+}
+
+const PRESET_HOST_INDEX: ReadonlyArray<{ host: string; preset: ProviderIconPreset }> = (() => {
+  const entries: Array<{ host: string; preset: ProviderIconPreset }> = [];
+  for (const item of AI_PROVIDER_PRESETS) {
+    if (item.local || !item.baseUrl || item.baseUrl.includes("{")) continue;
+    const icon = providerPresetForId(item.id);
+    if (!icon) continue;
+    try {
+      const host = new URL(item.baseUrl).hostname.toLowerCase();
+      if (host && !entries.some((e) => e.host === host)) entries.push({ host, preset: icon });
+    } catch {
+      // ignore non-URL templates
+    }
+  }
+  return entries;
+})();
+
+const NAME_KEYWORD_PRESETS: ReadonlyArray<[RegExp, ProviderIconPreset]> = [
+  [/\bopenrouter\b/, "openrouter"],
+  [/\b(gemini|google ai)\b/, "google"],
+  [/\b(anthropic|claude)\b/, "anthropic"],
+  [/\bdeepseek\b/, "deepseek"],
+  [/\bmistral\b/, "mistral"],
+  [/\b(xai|x\.ai|grok)\b/, "xai"],
+  [/\bollama\b/, "ollama"],
+  [/\b(moonshot|kimi)\b/, "moonshot"],
+  [/\b(qwen|alibaba|dashscope)\b/, "qwen"],
+  [/\bcohere\b/, "cohere"],
+  [/\b(z\.ai|zai|zhipu|glm)\b/, "zai"],
+  [/\bazure\b/, "azure"],
+  [/\b(bedrock|aws)\b/, "aws"],
+  [/\bmeta\b/, "meta"],
+];
+
+/** Infers a built-in brand logo preset from an instance's display name or endpoint URL when no icon override is saved. */
+export function inferProviderPreset(displayName?: string, baseUrl?: string): ProviderIconPreset | null {
+  const name = (displayName ?? "").trim().toLowerCase();
+  const url = (baseUrl ?? "").trim();
+  const direct = providerPresetForId(name);
+  if (direct) return direct;
+  if (url) {
+    try {
+      const host = new URL(url).hostname.toLowerCase();
+      const matched = PRESET_HOST_INDEX.find((e) => host === e.host || host.endsWith("." + e.host));
+      if (matched) return matched.preset;
+    } catch {
+      // fall through to displayName match
+    }
+  }
+  if (!name) return null;
+  for (const [pattern, preset] of NAME_KEYWORD_PRESETS) {
+    if (pattern.test(name)) return preset;
+  }
+  if (/^openai\b/.test(name) && !name.includes("compat")) return "openai";
+  return null;
+}
+
 export function ProviderMark({ driverKind, size, className }: IconProps & { driverKind: string }) {
   switch (driverKind) {
     case "grok":
     case "grokBuild":
     case "grokAgent":
+    case "xai":
       return <GrokMark size={size} className={className} />;
+    case "claude":
     case "claudeAgent":
+    case "anthropic":
       return <ClaudeMark size={size} className={className} />;
+    case "gemini":
+    case "geminiAgent":
+    case "google":
+      return <PresetProviderMark preset="google" size={size} className={className} />;
+    case "openai":
+    case "openaiAgent":
+      return <PresetProviderMark preset="openai" size={size} className={className} />;
+    case "ollama":
+    case "ollamaAgent":
+    case "ollamaCloud":
+      return <PresetProviderMark preset="ollama" size={size} className={className} />;
+    case "openrouter":
+    case "openrouterAgent":
+      return <PresetProviderMark preset="openrouter" size={size} className={className} />;
+    case "azure":
+    case "azureOpenai":
+      return <PresetProviderMark preset="azure" size={size} className={className} />;
+    case "aws":
+    case "bedrock":
+      return <PresetProviderMark preset="aws" size={size} className={className} />;
+    case "cohere":
+      return <PresetProviderMark preset="cohere" size={size} className={className} />;
+    case "zai":
+    case "zhipu":
+    case "glm":
+      return <PresetProviderMark preset="zai" size={size} className={className} />;
+    case "moonshot":
+    case "kimi":
+      return <KimiMark size={size} className={className} />;
+    case "qwen":
+      return <QwenMark size={size} className={className} />;
+    case "deepseek":
+      return <DeepSeekMark size={size} className={className} />;
+    case "lmStudio":
+    case "lmstudio":
+      return <LocalServerMark size={size} className={className} />;
+    case "openaiCompat":
+    case "custom":
+      return <ApiEndpointMark size={size} className={className} />;
     case "mistral":
     case "mistralVibeAgent":
       return <PresetProviderMark preset="mistral" size={size} className={className} />;
@@ -269,7 +406,7 @@ export function PresetProviderMark({ preset, size = 16, className }: IconProps &
 }
 
 export function InstanceProviderMark({ instance, size = 16, className, subtle = false }: IconProps & {
-  instance: Pick<InstanceInfo, "driverKind" | "icon">;
+  instance: Pick<InstanceInfo, "driverKind" | "icon"> & { displayName?: string; baseUrl?: string; serverKind?: string };
   subtle?: boolean;
 }) {
   if (subtle) {
@@ -285,6 +422,15 @@ export function InstanceProviderMark({ instance, size = 16, className, subtle = 
   }
   if (instance.icon?.kind === "preset") {
     return <PresetProviderMark preset={instance.icon.preset} size={size} className={className} />;
+  }
+  if (instance.serverKind === "ollama") {
+    return <PresetProviderMark preset="ollama" size={size} className={className} />;
+  }
+  const inferred = instance.driverKind === "openaiCompat"
+    ? inferProviderPreset(instance.displayName, instance.baseUrl)
+    : null;
+  if (inferred) {
+    return <PresetProviderMark preset={inferred} size={size} className={className} />;
   }
   return <ProviderMark driverKind={instance.driverKind} size={size} className={className} />;
 }

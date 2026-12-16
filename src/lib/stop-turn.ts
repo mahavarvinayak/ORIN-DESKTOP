@@ -29,7 +29,7 @@ export function noteRuntimeTurn(event: Pick<RuntimeEvent, "type" | "threadId" | 
     liveTurns.set(event.threadId, event.turnId);
     turnStarts.set(event.threadId, (turnStarts.get(event.threadId) ?? 0) + 1);
   }
-  else if (event.type === "turn.completed" && liveTurns.get(event.threadId) === event.turnId) liveTurns.delete(event.threadId);
+  else if ((event.type === "turn.completed" || event.type === "session.exited" || event.type === "cap.exhausted" || event.type === "runtime.error") && liveTurns.get(event.threadId) === event.turnId) liveTurns.delete(event.threadId);
   else return;
   notify();
 }

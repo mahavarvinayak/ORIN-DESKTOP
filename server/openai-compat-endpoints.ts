@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { InstanceConfig, InstanceConfigMap } from "./contracts.ts";
 import { customHeadersPatchSchema, decodeCustomHeaders, stripSensitiveCustomHeaders, summarizeCustomHeaders } from "./drivers/openai-compat-headers.ts";
 import { isOllamaServer, OLLAMA_PLACEHOLDER_KEY, probeOllama } from "./drivers/ollama.ts";
+import { normalizeOpenAiCompatBaseUrl } from "../shared/ai-provider-presets.ts";
 
 export { summarizeCustomHeaders };
 
@@ -10,8 +11,9 @@ export const ADDED_ENDPOINT_PREFIX = "openai-compat-";
 
 /** Origin and path only. The driver appends /models and /chat/completions, and fetch refuses URLs with credentials. */
 export function endpointBaseUrl(raw: string): string | null {
+  const normalized = normalizeOpenAiCompatBaseUrl(raw);
   let url: URL;
-  try { url = new URL(raw.trim()); } catch { return null; }
+  try { url = new URL(normalized); } catch { return null; }
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
   if (url.username || url.password || url.search || url.hash) return null;
   return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
@@ -22,7 +24,7 @@ export function endpointDisplayUrl(config: unknown): string | undefined {
   const raw = (config as { url?: unknown } | undefined)?.url;
   if (typeof raw !== "string") return undefined;
   try {
-    const url = new URL(raw);
+    const url = new URL(normalizeOpenAiCompatBaseUrl(raw));
     return url.protocol === "https:" || url.protocol === "http:" ? `${url.origin}${url.pathname}`.replace(/\/+$/, "") : undefined;
   } catch {
     return undefined;
@@ -33,6 +35,7 @@ export const addEndpointSchema = z.object({
   displayName: z.string().trim().min(1).max(80),
   url: z.string().max(512),
   key: z.string().trim().min(1).max(4096),
+  model: z.string().trim().min(1).max(200).optional(),
   models: z.array(z.string().trim().min(1).max(200)).max(64).optional(),
   catalog: z.enum(["lmstudio", "ollama"]).optional(),
   local: z.boolean().optional(),
@@ -61,7 +64,7 @@ export function addEndpoint(instances: InstanceConfigMap, body: AddEndpoint): { 
   const customHeaders = body.customHeaders !== undefined ? decodeCustomHeaders(body.customHeaders) : undefined;
   instances[instanceId] = {
     driver: "openai-compat", displayName: body.displayName, access: "api",
-    config: { key: body.key, url, ...(models.length ? { managedModels: models } : {}), ...(body.catalog ? { catalog: body.catalog } : {}), ...(body.local === true ? { local: true } : {}), ...(customHeaders ? { customHeaders } : {}) },
+    config: { key: body.key, url, ...(body.model ? { model: body.model } : {}), ...(models.length ? { managedModels: models } : {}), ...(body.catalog ? { catalog: body.catalog } : {}), ...(body.local === true ? { local: true } : {}), ...(customHeaders ? { customHeaders } : {}) },
   };
   return { instanceId };
 }
@@ -107,6 +110,93 @@ export async function endpointModelsReadable(config: { url: string; key: string;
     return Array.isArray(body) || Array.isArray((body as { data?: unknown }).data);
   } catch {
     return false;
+  }
+}
+
+export const previewEndpointModelsSchema = z.object({
+  url: z.string().max(512),
+  key: z.string().trim().max(4096).optional().default(""),
+  catalog: z.enum(["lmstudio", "ollama"]).optional(),
+}).strict();
+
+export interface PreviewModelOption {
+  id: string;
+  label: string;
+}
+
+const OPENAI_NON_CHAT_RE = /^(?:text-embedding|embedding|whisper|tts-|dall-e|gpt-image|chatgpt-image|babbage|davinci|omni-moderation|text-moderation|sora|gpt-audio|gpt-realtime|computer-use)/i;
+const OPENAI_NON_CHAT_SUFFIX_RE = /-(?:embedding|realtime|audio|transcribe|tts)(?:$|-)/i;
+const GEMINI_NON_CHAT_RE = /(?:embedding|aqa|imagen|veo|lyria)/i;
+
+/** Fetches live model IDs from an OpenAI-compatible (or Ollama) endpoint without saving it. */
+export async function fetchEndpointModels(
+  config: { url: string; key: string; catalog?: "lmstudio" | "ollama" },
+  timeoutMs = 8_000,
+): Promise<{ ok: true; models: PreviewModelOption[] } | { ok: false; error: string }> {
+  if (isOllamaServer(config)) {
+    const status = await probeOllama(config.url, { key: config.key || OLLAMA_PLACEHOLDER_KEY, timeoutMs });
+    if (status.state === "ready" || status.state === "no-models") {
+      return { ok: true, models: status.models.map((m) => ({ id: m.name, label: m.name })) };
+    }
+    return { ok: false, error: "Could not reach Ollama at that address. Make sure Ollama is running." };
+  }
+  let host = "";
+  try { host = new URL(config.url).hostname.toLowerCase(); } catch { host = ""; }
+  const headers: Record<string, string> = {};
+  if (config.key) headers.authorization = `Bearer ${config.key}`;
+  if (host === "api.anthropic.com") {
+    if (config.key) headers["x-api-key"] = config.key;
+    headers["anthropic-version"] = "2023-06-01";
+  }
+  try {
+    const response = await fetch(`${config.url}/models`, {
+      headers,
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        return { ok: false, error: "API key was rejected by the provider. Double-check your key and try again." };
+      }
+      if (response.status === 404) {
+        return { ok: false, error: "This provider doesn't expose a model list — enter a model ID manually." };
+      }
+      return { ok: false, error: `Provider returned HTTP ${response.status} while listing models.` };
+    }
+    const body = await response.json() as { data?: unknown } | unknown[];
+    const rows = Array.isArray(body) ? body : Array.isArray(body?.data) ? body.data : [];
+    const seen = new Set<string>();
+    const models: PreviewModelOption[] = [];
+    for (const item of rows) {
+      if (!item || typeof item !== "object") continue;
+      const row = item as { id?: unknown; name?: unknown; display_name?: unknown };
+      if (typeof row.id !== "string" || !row.id.trim()) continue;
+      let id = row.id.trim();
+      if (host === "generativelanguage.googleapis.com") {
+        id = id.replace(/^models\//i, "");
+        if (!id || GEMINI_NON_CHAT_RE.test(id)) continue;
+      }
+      if (host === "api.openai.com" && (OPENAI_NON_CHAT_RE.test(id) || OPENAI_NON_CHAT_SUFFIX_RE.test(id))) {
+        continue;
+      }
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const label = typeof row.display_name === "string" && row.display_name.trim()
+        ? row.display_name.trim()
+        : typeof row.name === "string" && row.name.trim()
+          ? row.name.trim()
+          : id;
+      models.push({ id, label });
+    }
+    return { ok: true, models };
+  } catch (err) {
+    const isTimeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+    return {
+      ok: false,
+      error: isTimeout
+        ? "Timed out waiting for the provider's model list."
+        : "Could not reach the provider. Check the URL and your connection.",
+    };
   }
 }
 

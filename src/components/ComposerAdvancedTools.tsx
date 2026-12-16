@@ -1,7 +1,7 @@
 import { approvalModeFor } from "../../shared/approval-mode";
 import { personPin, type Place } from "@/lib/place";
 import type { Bot, Task } from "@/state/store";
-import { ApprovalChip, ComposerPlusMenu, GoalToggle } from "./ComposerPlusMenu";
+import { ApprovalChip, ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelPicker } from "./ModelPicker";
 import type { ApprovalChoice } from "./thread-approval";
 
@@ -32,7 +32,6 @@ export function ComposerAdvancedTools({ profile, bot, task, locked, remoteClient
           approval={approval && bot && { name: bot.name, choice: approval }} place={place} />
       )}
       {bot && <ModelPicker key={bot.threadId} bot={bot} threadId={bot.threadId} quiet />}
-      {!locked && goal?.on && <GoalToggle {...goal} />}
       {!locked && ownLevel && <ApprovalChip choice={approval} quiet />}
       {void (place && personPin(task) && onPin)}
     </div>

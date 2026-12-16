@@ -3,8 +3,9 @@
 // 2. google-maps-scraper (Go binary built via pinned Go)
 // 3. check-if-email-exists (Reacher tar.gz binary)
 // 4. theharvester (isolated Python 3.13 venv via pinned uv)
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, normalize, resolve } from "node:path";
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, normalize, resolve, sep } from "node:path";
 
 import { writeFileAtomic } from "../atomic.ts";
 import { DATA_DIR } from "../config.ts";
@@ -14,6 +15,7 @@ import {
   downloadVerified,
   ensurePython,
   ensureVenv,
+  installBinary,
   installPythonPackages,
   type Downloader,
   type ProcessRunner,
@@ -25,7 +27,11 @@ import {
   MAPS_SCRAPER_VERSION,
   reacherExecutableName,
   resolveGoPin,
+  resolveMapsScraperPin,
   resolveReacherPin,
+  withOptionalMirror,
+  type GoPin,
+  type MapsScraperPin,
 } from "./pins.ts";
 import type { LayerStateStore } from "./store.ts";
 
@@ -53,18 +59,48 @@ function findFileRecursive(root: string, names: readonly string[]): string | nul
   return null;
 }
 
+function extractZipWithTar(zipPath: string, outDir: string): Promise<boolean> {
+  if (process.platform !== "win32") return Promise.resolve(false);
+  return new Promise((resolveDone) => {
+    execFile("tar.exe", ["-xf", zipPath, "-C", outDir], { windowsHide: true, timeout: 180_000 }, (err) => {
+      resolveDone(!err);
+    });
+  });
+}
+
+async function extractZipAsyncChunked(zipPath: string, outDir: string): Promise<void> {
+  const { records } = listZipSync(zipPath, { maxEntries: 30000, maxDirectoryBytes: 32 * 1024 * 1024 });
+  const rootResolved = resolve(outDir);
+  const rootPrefix = rootResolved.endsWith(sep) ? rootResolved : rootResolved + sep;
+  let processed = 0;
+  for (const record of records) {
+    if (!record.member || record.name.endsWith("/")) continue;
+    const cleanRel = normalize(record.name).replace(/^(\.\.(\/|\\|$))+/, "");
+    const outPath = resolve(outDir, cleanRel);
+    if (!outPath.startsWith(rootPrefix)) continue;
+    mkdirSync(dirname(outPath), { recursive: true });
+    const data = readZipMemberSync(zipPath, record.member);
+    writeFileSync(outPath, data, { mode: outPath.endsWith(".exe") ? 0o755 : 0o644 });
+    processed += 1;
+    if (processed % 50 === 0) {
+      await new Promise<void>((r) => setImmediate(r));
+    }
+  }
+}
+
 export async function installGoLayer(options: {
   downloader: Downloader;
   store: LayerStateStore;
   dataDir?: string;
   platform?: NodeJS.Platform;
   arch?: string;
+  resolvePin?: () => GoPin | null;
 }): Promise<ExtraLayerResult & { executable?: string }> {
   const layerId = "go";
   const dataDir = options.dataDir ?? DATA_DIR;
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
-  const pin = resolveGoPin(platform, arch);
+  const pin = options.resolvePin ? options.resolvePin() : resolveGoPin(platform, arch);
   if (!pin) {
     return { ok: false, layerId, status: "failed", detail: `No pinned Go build for ${platform}-${arch}` };
   }
@@ -91,7 +127,9 @@ export async function installGoLayer(options: {
     return { ok: true, layerId, status: "already-installed", executable: goExe };
   }
 
-  const verified = await downloadVerified(options.downloader, [pin.url], pin.sha256, pin.size);
+  const goAsset = pin.url.split("/").pop();
+  const goUrls = withOptionalMirror([pin.url], goAsset ? `go/${pin.version}/${goAsset}` : undefined);
+  const verified = await downloadVerified(options.downloader, goUrls, pin.sha256, pin.size);
   if (!verified.ok) {
     return { ok: false, layerId, status: "failed", detail: verified.detail };
   }
@@ -100,31 +138,40 @@ export async function installGoLayer(options: {
   const staging = mkdtempSync(join(runtimeRoot, ".go-staging-"));
   try {
     const zipPath = join(staging, "go.zip");
+    const outDir = join(staging, "out");
+    mkdirSync(outDir, { recursive: true });
     writeFileSync(zipPath, verified.download.bytes);
-    const { records } = listZipSync(zipPath, { maxEntries: 30000, maxDirectoryBytes: 32 * 1024 * 1024 });
-    const rootResolved = resolve(runtimeRoot);
-    for (const record of records) {
-      if (!record.member || record.name.endsWith("/")) continue;
-      const cleanRel = normalize(record.name).replace(/^(\.\.(\/|\\|$))+/, "");
-      const outPath = resolve(runtimeRoot, cleanRel);
-      if (!outPath.startsWith(rootResolved)) continue;
-      mkdirSync(dirname(outPath), { recursive: true });
-      const data = readZipMemberSync(zipPath, record.member);
-      writeFileAtomic(outPath, data, { mode: outPath.endsWith(".exe") ? 0o755 : 0o644 });
+    const usedTar = await extractZipWithTar(zipPath, outDir);
+    const stagedGoDir = join(outDir, "go");
+    const stagedGoExe = join(stagedGoDir, "bin", goExecutableName(platform));
+    if (!usedTar || !existsSync(stagedGoExe)) {
+      rmSync(outDir, { recursive: true, force: true });
+      mkdirSync(outDir, { recursive: true });
+      await extractZipAsyncChunked(zipPath, outDir);
+    }
+    if (!existsSync(stagedGoExe)) {
+      return { ok: false, layerId, status: "failed", detail: "Go archive extracted but bin/go.exe was not found" };
+    }
+    if (existsSync(goDir)) rmSync(goDir, { recursive: true, force: true });
+    try {
+      renameSync(stagedGoDir, goDir);
+    } catch {
+      cpSync(stagedGoDir, goDir, { recursive: true, force: true });
     }
     if (!existsSync(goExe)) {
       return { ok: false, layerId, status: "failed", detail: "Go archive extracted but bin/go.exe was not found" };
     }
+    const doneAt = new Date().toISOString();
     options.store.updateWith(layerId, (state) => ({
       ...state,
       version: pin.version,
       enabled: true,
-      lastHealth: { status: "ready", checkedAt: at },
+      lastHealth: { status: "ready", checkedAt: doneAt },
       installed: {
-        installedAt: at,
+        installedAt: doneAt,
         version: pin.version,
         directory: goDir,
-        engines: { go: at },
+        engines: { go: doneAt },
         binary: true,
       },
     }));
@@ -143,10 +190,12 @@ export async function installMapsScraperLayer(options: {
   dataDir?: string;
   platform?: NodeJS.Platform;
   arch?: string;
+  resolvePin?: () => MapsScraperPin | null;
 }): Promise<ExtraLayerResult> {
   const layerId = "google-maps-scraper";
   const dataDir = options.dataDir ?? DATA_DIR;
   const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
   const engineDir = join(dataDir, "engines", layerId);
   const exeName = platform === "win32" ? "google-maps-scraper.exe" : "google-maps-scraper";
   const exePath = join(engineDir, exeName);
@@ -167,6 +216,31 @@ export async function installMapsScraperLayer(options: {
       },
     }));
     return { ok: true, layerId, status: "already-installed" };
+  }
+
+  const binaryPin = options.resolvePin ? options.resolvePin() : resolveMapsScraperPin(platform, arch);
+  if (binaryPin) {
+    const mapAsset = binaryPin.url.split("/").pop();
+    const mapUrls = withOptionalMirror([binaryPin.url], mapAsset ? `maps-scraper/${binaryPin.version}/${mapAsset}` : undefined);
+    const binRes = await installBinary(options.downloader, mapUrls, exePath, binaryPin.sha256, binaryPin.size, { mode: 0o755 });
+    if (!binRes.ok) {
+      return { ok: false, layerId, status: "failed", detail: binRes.detail };
+    }
+    const doneAt = new Date().toISOString();
+    options.store.updateWith(layerId, (state) => ({
+      ...state,
+      version: binaryPin.version,
+      enabled: true,
+      lastHealth: { status: "ready", checkedAt: doneAt },
+      installed: {
+        installedAt: doneAt,
+        version: binaryPin.version,
+        directory: engineDir,
+        engines: { [layerId]: doneAt },
+        binary: true,
+      },
+    }));
+    return { ok: true, layerId, status: binRes.skipped ? "already-installed" : "installed" };
   }
 
   const goRes = await installGoLayer(options);
@@ -203,16 +277,17 @@ export async function installMapsScraperLayer(options: {
     };
   }
 
+  const doneAt = new Date().toISOString();
   options.store.updateWith(layerId, (state) => ({
     ...state,
     version: MAPS_SCRAPER_VERSION,
     enabled: true,
-    lastHealth: { status: "ready", checkedAt: at },
+    lastHealth: { status: "ready", checkedAt: doneAt },
     installed: {
-      installedAt: at,
+      installedAt: doneAt,
       version: MAPS_SCRAPER_VERSION,
       directory: engineDir,
-      engines: { [layerId]: at },
+      engines: { [layerId]: doneAt },
       binary: true,
     },
   }));
@@ -257,7 +332,9 @@ export async function installReacherLayer(options: {
     return { ok: true, layerId, status: "already-installed" };
   }
 
-  const verified = await downloadVerified(options.downloader, [pin.url], pin.sha256, pin.size);
+  const reacherAsset = pin.url.split("/").pop();
+  const reacherUrls = withOptionalMirror([pin.url], reacherAsset ? `reacher/${pin.version}/${reacherAsset}` : undefined);
+  const verified = await downloadVerified(options.downloader, reacherUrls, pin.sha256, pin.size);
   if (!verified.ok) {
     return { ok: false, layerId, status: "failed", detail: verified.detail };
   }
@@ -286,16 +363,17 @@ export async function installReacherLayer(options: {
     writeFileAtomic(exePath, readFileSync(found), { mode: 0o755 });
     statSync(exePath);
 
+    const doneAt = new Date().toISOString();
     options.store.updateWith(layerId, (state) => ({
       ...state,
       version: pin.version,
       enabled: true,
-      lastHealth: { status: "ready", checkedAt: at },
+      lastHealth: { status: "ready", checkedAt: doneAt },
       installed: {
-        installedAt: at,
+        installedAt: doneAt,
         version: pin.version,
         directory: engineDir,
-        engines: { [layerId]: at },
+        engines: { [layerId]: doneAt },
         binary: true,
       },
     }));
@@ -310,6 +388,7 @@ export async function installReacherLayer(options: {
 export async function installHarvesterLayer(options: {
   runner: ProcessRunner;
   store: LayerStateStore;
+  downloader?: Downloader;
   dataDir?: string;
   platform?: NodeJS.Platform;
 }): Promise<ExtraLayerResult> {
@@ -329,7 +408,7 @@ export async function installHarvesterLayer(options: {
   }
 
   const uv = await installUvLayer({
-    downloader: createFetchDownloader((url) => fetch(url)),
+    downloader: options.downloader ?? createFetchDownloader((url, init) => fetch(url, init)),
     store: options.store,
     dataDir,
     ...(options.platform ? { platform: options.platform } : {}),
@@ -351,17 +430,18 @@ export async function installHarvesterLayer(options: {
     return { ok: false, layerId, status: "failed", detail: pkg.stderr.trim() || `theHarvester install failed (${pkg.code})` };
   }
 
+  const doneAt = new Date().toISOString();
   options.store.updateWith(layerId, (state) => ({
     ...state,
     version: THEHARVESTER_VERSION,
     enabled: true,
-    lastHealth: { status: "ready", checkedAt: at },
+    lastHealth: { status: "ready", checkedAt: doneAt },
     installed: {
-      installedAt: at,
+      installedAt: doneAt,
       version: THEHARVESTER_VERSION,
       directory: venvDir,
       runtime: { uv: uv.executable, python: "3.13", venv: "harvester" },
-      engines: { [layerId]: at },
+      engines: { [layerId]: doneAt },
     },
   }));
   return { ok: true, layerId, status: "installed" };

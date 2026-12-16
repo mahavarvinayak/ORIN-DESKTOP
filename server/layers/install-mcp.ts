@@ -12,6 +12,7 @@ import {
   ensurePython,
   ensureVenv,
   installPythonPackages,
+  type Downloader,
   type ProcessOutcome,
   type ProcessRunner,
 } from "./installer.ts";
@@ -58,6 +59,7 @@ export type McpInstallResult = McpInstallSuccess | McpInstallFailure;
 
 export interface McpInstallOptions {
   runner: ProcessRunner;
+  downloader?: Downloader;
   store: LayerStateStore;
   dataDir?: string;
   pin?: McpServerPin;
@@ -119,6 +121,24 @@ export async function installMcpLayer(options: McpInstallOptions): Promise<McpIn
     existsSync(venvDir) &&
     existsSync(command);
   if (alreadyInstalled) {
+    const at = now().toISOString();
+    const card = store.read("linkedin-mcp-server");
+    if (!card?.installed || card.lastHealth?.status !== "ready") {
+      const installedAt = installed.engines[pin.package.engine] ?? installed.installedAt ?? at;
+      store.updateWith("linkedin-mcp-server", (state) => ({
+        ...state,
+        version: pin.package.version ?? pin.pythonVersion,
+        enabled: true,
+        lastHealth: { status: "ready", checkedAt: at },
+        installed: {
+          installedAt,
+          version: pin.package.version ?? pin.pythonVersion,
+          directory: venvDir,
+          runtime: { uv: runtime.uv, python: pin.pythonVersion, venv: pin.venv },
+          engines: { ...(state.installed?.engines ?? {}), [pin.package.engine]: installedAt },
+        },
+      }));
+    }
     return {
       ok: true,
       status: "already-installed",
@@ -134,7 +154,7 @@ export async function installMcpLayer(options: McpInstallOptions): Promise<McpIn
     options.ensureUv ??
     (() =>
       installUvLayer({
-        downloader: createFetchDownloader((url) => fetch(url)),
+        downloader: options.downloader ?? createFetchDownloader((url, init) => fetch(url, init)),
         store,
         dataDir,
         ...(options.platform === undefined ? {} : { platform: options.platform }),

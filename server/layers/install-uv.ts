@@ -1,3 +1,4 @@
+import { resolve as resolveUvDir } from "node:path";
 // Installs the pinned uv runtime below DATA_DIR/engines/uv. The download is
 // verified against the pin before anything reaches the engine directory, and
 // the archive is unpacked in a staging folder that is always removed. A pin
@@ -58,10 +59,28 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export async function installUvLayer(options: UvInstallOptions): Promise<UvInstallResult> {
+const inflightUvInstalls = new Map<string, Promise<UvInstallResult>>();
+
+export function installUvLayer(options: UvInstallOptions): Promise<UvInstallResult> {
   const dataDir = options.dataDir ?? DATA_DIR;
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
+  const key = `${resolveUvDir(dataDir)}|${platform}|${arch}`;
+  const existing = inflightUvInstalls.get(key);
+  if (existing) return existing;
+  const run = runInstallUvLayer(options, dataDir, platform, arch).finally(() => {
+    if (inflightUvInstalls.get(key) === run) inflightUvInstalls.delete(key);
+  });
+  inflightUvInstalls.set(key, run);
+  return run;
+}
+
+async function runInstallUvLayer(
+  options: UvInstallOptions,
+  dataDir: string,
+  platform: NodeJS.Platform,
+  arch: string,
+): Promise<UvInstallResult> {
   const now = options.now ?? (() => new Date());
   const resolvePin = options.resolvePin ?? (() => resolveUvPin(platform, arch));
 

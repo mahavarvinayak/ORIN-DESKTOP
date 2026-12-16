@@ -8,7 +8,7 @@ import { signInReasonOf } from "../../shared/sign-in-outcome.ts";
 import { modelManifest } from "../model-manifest/manifest.ts";
 import { randomUUID } from "node:crypto";
 import { providerIconError } from "../../shared/provider-icon.ts";
-import { isGlmOrigin } from "../../shared/glm-provider.ts";
+import { isHiddenDisabledDriver } from "../../shared/ai-provider-presets.ts";
 import {
   assertSeparateClaudeAccount,
   configuredAccountDirectory,
@@ -35,7 +35,7 @@ import { busyProviderSelections as busySelections } from "../busy-providers.ts";
 import { updateClaudeCli } from "../claude-update.ts";
 import { appUpdateLock } from "../cli-updates.ts";
 import { instanceConfigs, persistableInstanceConfigs, saveConfig, withInstanceCli, type AppConfig } from "../config.ts";
-import { addEndpoint, addEndpointSchema, changeEndpointAddress, endpointBaseUrl, endpointModelsReadable, isAddedEndpoint, localServerAlreadyAdded, withEndpointUrls } from "../openai-compat-endpoints.ts";
+import { addEndpoint, addEndpointSchema, changeEndpointAddress, endpointBaseUrl, endpointModelsReadable, fetchEndpointModels, isAddedEndpoint, localServerAlreadyAdded, previewEndpointModelsSchema, withEndpointUrls } from "../openai-compat-endpoints.ts";
 import { CustomHeaderValidationError, mergeCustomHeadersPatch } from "../drivers/openai-compat-headers.ts";
 import { findOllama, probeOllama } from "../drivers/ollama.ts";
 import type { InstanceConfigMap, ModelSelection, ProviderInstance } from "../contracts.ts";
@@ -258,7 +258,7 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
     const { req, res, url, path, method, auth, json, readBody } = ctx;
     const claudeSignIn = () => claudeSignInForRequest(req, auth, deps.env ?? process.env, (deps.teamHomes ?? (() => engineHomes.active()))());
     if (method === "GET" && path === "/api/instances/hidden") {
-      const hidden = Object.entries(persistableInstanceConfigs(cfg)).filter(([, entry]) => entry.hidden === true);
+      const hidden = Object.entries(persistableInstanceConfigs(cfg)).filter(([, entry]) => entry.hidden === true && !isHiddenDisabledDriver(entry.driver));
       return json(res, 200, { instances: hidden.map(([instanceId, entry]) => ({ instanceId, driverKind: entry.driver, displayName: entry.displayName ?? BUILT_IN_DRIVERS.find((driver) => driver.driverKind === entry.driver)?.metadata.displayName ?? instanceId })) });
     }
     if (method === "GET" && path === "/api/instances") {
@@ -337,6 +337,18 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
       } finally { providerConfigBusy.set(false); }
     }
 
+    if (method === "POST" && path === "/api/instances/openai-compat/models") {
+      if (!ownerOrAdmin(auth)) return json(res, 403, { error: "Only the owner of this server can look up models." });
+      if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return json(res, 415, { error: "content-type must be application/json" });
+      const parsed = previewEndpointModelsSchema.safeParse(await readBody(req, 8192));
+      if (!parsed.success) return json(res, 400, { error: "Enter a valid base URL to fetch models." });
+      const address = endpointBaseUrl(parsed.data.url);
+      if (!address) return json(res, 400, { error: "Enter an http or https base URL without a user name, password or query string." });
+      if (fromPairedDevice(req, auth) && !phoneMayName(address)) return json(res, 403, { error: PAIRED_DEVICE_REFUSAL.address });
+      const result = await fetchEndpointModels({ url: address, key: parsed.data.key, catalog: parsed.data.catalog });
+      return json(res, result.ok ? 200 : 502, result);
+    }
+
     if (method === "POST" && path === "/api/instances/openai-compat") {
       if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return json(res, 415, { error: "content-type must be application/json" });
       const parsed = addEndpointSchema.safeParse(await readBody(req, 8192));
@@ -356,7 +368,7 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
           const added = addEndpoint(instances, parsed.data);
           if ("error" in added) return json(res, 400, { error: added.error });
           await persistProviderInstance(added.instanceId, instances);
-          if (isGlmOrigin(parsed.data.url)) await registry.refreshModels(added.instanceId).catch(() => false);
+          if (!parsed.data.models?.length) await registry.refreshModels(added.instanceId).catch(() => false);
           return json(res, 201, { instanceId: added.instanceId, instances: await describeInstances() });
         } catch (error) {
           if (error instanceof CustomHeaderValidationError) return json(res, 400, { error: error.message });

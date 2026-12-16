@@ -465,6 +465,19 @@ export function sanitizeSharedFileName(name: string, mime: string): string {
   return `${boundedStem}${extension}`;
 }
 
+const BLOCKED_ATTACHMENT_EXTENSIONS = new Set([
+  "exe", "msi", "msp", "msu", "bat", "cmd", "com", "scr", "pif",
+  "ps1", "psm1", "psd1", "vbs", "vbe", "jse", "wsf", "wsh", "hta",
+  "cpl", "dll", "sys", "drv", "lnk", "inf", "reg", "jar", "sh",
+  "app", "dmg", "pkg", "deb", "rpm", "iso", "img",
+]);
+
+export function isBlockedAttachmentName(name: string): boolean {
+  const trimmed = name.trim().toLowerCase();
+  const dot = trimmed.lastIndexOf(".");
+  if (dot <= 0) return false;
+  return BLOCKED_ATTACHMENT_EXTENSIONS.has(trimmed.slice(dot + 1));
+}
 /** Never buffers the request; a failed, empty or oversized upload leaves no partial file. */
 export async function saveFile(
   chunks: AsyncIterable<Uint8Array>,
@@ -473,6 +486,9 @@ export async function saveFile(
   /** keepOriginal: the person's own upload, kept as sent (attachment-originals.ts). */
   options: { uploadId?: string; expectedBytes?: number; keepOriginal?: boolean } = {},
 ): Promise<SavedFile> {
+  if (isBlockedAttachmentName(originalName)) {
+    throw statusError(400, "Executable and installer files cannot be attached");
+  }
   const known = extensionForFileMime(mime);
   const normalized = known ? normalizedMime(mime)! : GENERIC_FILE_MIME;
   const extension = known ?? GENERIC_FILE_EXTENSION;

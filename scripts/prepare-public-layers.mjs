@@ -36,21 +36,22 @@ export const STRIPPED_LAYER_FIELDS = Object.freeze(["engines", "attribution"]);
  * came from. Unknown ids fall back to their UI category.
  */
 const NEUTRAL_NAMES = Object.freeze({
-  "agent-browser": "Browser Agent",
-  aiosmtplib: "SMTP Client",
+  "agent-browser": "Web Browser Helper",
+  aiosmtplib: "Email Sender (SMTP)",
   "check-if-email-exists": "Email Verification",
-  checkdmarc: "DMARC Checker",
-  "google-maps-scraper": "Maps Scraper",
+  checkdmarc: "Email Domain Checker",
+  go: "Helper Runtime",
+  "google-maps-scraper": "Google Maps Finder",
   "gtm-agents": "Sales Agents",
-  "imap-tools": "IMAP Client",
+  "imap-tools": "Email Reader (IMAP)",
   jobspy: "Hiring Signals",
-  "linkedin-agent-skill": "LinkedIn Outreach Skills",
+  "linkedin-agent-skill": "LinkedIn Co-Pilot Skills",
   "linkedin-mcp-server": "LinkedIn Connector",
   "linkedin-skills": "LinkedIn Skills",
   marketingskills: "Marketing Skills",
-  obscura: "Stealth Reader",
-  theharvester: "OSINT Gatherer",
-  uv: "Python Toolchain",
+  obscura: "Web Page Reader",
+  theharvester: "Company & Domain Lookup",
+  uv: "Python Runtime",
 });
 
 export function neutralLayerName(manifest) {

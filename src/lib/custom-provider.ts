@@ -1,3 +1,5 @@
+import { normalizeOpenAiCompatBaseUrl } from "../../shared/ai-provider-presets";
+
 /** The ways a person can bring an engine the app does not ship. */
 export type CustomProviderKind = "cli" | "api" | "ide" | "acp";
 
@@ -159,7 +161,7 @@ export function checkCustomProvider(draft: CustomProviderDraft): CustomProviderC
       displayName,
       kind: draft.kind,
       ...(draft.kind === "api"
-        ? { baseUrl: draft.baseUrl.trim(), apiKey: draft.apiKey.trim() }
+        ? { baseUrl: normalizeOpenAiCompatBaseUrl(draft.baseUrl), apiKey: draft.apiKey.trim() }
         : { ...(draft.command.trim() ? { command: draft.command.trim() } : {}), ...(draft.kind !== "cli" ? { baseUrl: draft.baseUrl.trim() } : {}) }),
       models,
       environment: environment.ok ? environment.value : {},

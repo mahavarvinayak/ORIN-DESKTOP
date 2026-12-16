@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { AudioLines, Check, GraduationCap, ListChecks, Paperclip, Phone, Plus, Target, X } from "lucide-react";
+import { AudioLines, Check, GraduationCap, ListChecks, Paperclip, Phone, Plus } from "lucide-react";
 import { approvalModeFor } from "../../shared/approval-mode";
 import {
   approvalModeOptions,
@@ -26,21 +26,8 @@ import type { ApprovalChoice } from "./thread-approval";
 import { SIMPLE_CONTROL } from "./composer-simple";
 
 /** Finish together (Work until done for one bot), shown while it is on: its name and a × that turns it off. */
-export function GoalToggle({ onToggle, solo = false }: { on: boolean; onToggle: () => void; solo?: boolean }) {
-  const off = t(solo ? "composer.goal.offSolo" : "composer.goal.off");
-  return (
-    <button
-      type="button"
-      data-goal-chip
-      aria-label={off}
-      title={off}
-      onClick={onToggle}
-      className="flex h-7 items-center gap-1 whitespace-nowrap rounded-full border border-accent/35 bg-accent/10 px-2.5 text-[13px] text-accent transition-colors hover:bg-accent/15"
-    >
-      {t(solo ? "composer.goal.soloAria" : "composer.goal.aria")}
-      <X size={12} aria-hidden="true" />
-    </button>
-  );
+export function GoalToggle(_props: { on: boolean; onToggle: () => void; solo?: boolean }) {
+  return null;
 }
 
 const check = <Check size={15} className="shrink-0 text-accent" aria-hidden="true" />;
@@ -140,7 +127,7 @@ export function ComposerPlusMenu({ place: _place, ...props }: Parameters<typeof 
   return <ComposerPlusMenuBody {...props} />;
 }
 
-function ComposerPlusMenuBody({ onAttach, goal, teach, approval, callBotId, extraItems = [], circle = false, quiet = false }: {
+function ComposerPlusMenuBody({ onAttach, goal: _goal, teach, approval, callBotId, extraItems = [], circle = false, quiet = false }: {
   onAttach: () => void;
   /** Starts a /learn draft in the field, where the composer offers /learn. */
   teach?: () => void;
@@ -170,14 +157,6 @@ function ComposerPlusMenuBody({ onAttach, goal, teach, approval, callBotId, extr
   const simple = !useAdvancedMode();
   const items: SidebarMenuItem[] = [
     { key: "attach", label: t("composer.attachFiles"), icon: <Paperclip size={16} />, onSelect: onAttach },
-    ...(goal ? [{
-      key: "goal",
-      label: t(goal.solo ? "composer.goal.soloAria" : "composer.goal.aria"),
-      icon: <Target size={16} />,
-      active: goal.on,
-      trailing: goal.on ? check : undefined,
-      onSelect: goal.onToggle,
-    } satisfies SidebarMenuItem] : []),
     ...(teach ? [{ key: "teach", label: t("composer.teachTask"), icon: <GraduationCap size={16} />, onSelect: teach } satisfies SidebarMenuItem] : []),
     ...extraItems,
     ...(approval ? [approvalItem(approval.name, approval.choice, simple)] : []),

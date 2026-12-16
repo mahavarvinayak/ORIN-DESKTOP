@@ -19,6 +19,7 @@ import { PASS, type RouteContext, type RouteHandler } from "./pass.ts";
 const BASE = "/api/layers";
 
 export interface LayerRouteLifecycle {
+  start?(): Promise<void>;
   install(layers: Iterable<LoadedLayer>): Promise<unknown>;
   provisionOne?(layer: LoadedLayer): Promise<void>;
   uninstallLayer(id: string): Promise<UninstallResult>;
@@ -165,6 +166,22 @@ export function createLayerRoutes(deps: LayerRoutesDeps): RouteHandler {
         return;
       }
       list(res, json);
+      return;
+    }
+
+    if (path === `${BASE}/start`) {
+      if (method !== "POST") {
+        json(res, 405, { error: "POST only" });
+        return;
+      }
+      if (!lifecycle?.start) {
+        json(res, 503, { error: "layer provisioning is unavailable" });
+        return;
+      }
+      void lifecycle.start().catch((error: unknown) => {
+        console.warn("layers: start failed", error);
+      });
+      json(res, 202, { status: "started" });
       return;
     }
 

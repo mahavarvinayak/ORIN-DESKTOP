@@ -90,6 +90,10 @@ export type MausAvatarProps = {
 
 function MausAvatarComponent(props: MausAvatarProps, ref: React.Ref<MausAvatarHandle>) {
   const { bodyId, color, size, state, motion, motionKey, gaze, trackPointer, animated, label, kind } = props;
+  // Never fall back to the legacy 3D/carved cursor triangle (even when a metallic/matte finish is stored).
+  if (!bodyId || bodyId === "cursor") {
+    return <GradientAvatar ref={ref} {...props} />;
+  }
   if (isCarvedBody(bodyId)) {
     return (
       <CarvedAvatar
@@ -111,8 +115,7 @@ function MausAvatarComponent(props: MausAvatarProps, ref: React.Ref<MausAvatarHa
   }
   const definition = engineBody(bodyId);
   const material = mascotMaterialSchema.safeParse(props.material).data;
-  const flatCursor = bodyId === "cursor" && !material;
-  if (definition && !flatCursor) {
+  if (definition) {
     return (
       <ObjectAvatar
         definition={definition}

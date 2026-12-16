@@ -19,7 +19,7 @@ import { isAbsolute } from "node:path";
  * PATH, so an `orin` installed only for them (npm --prefix ~/.local) is found. */
 export const LIBRARIES_COMMAND = "sudo env \"PATH=$PATH\" orin browser install --with-deps";
 /** There is no command for the sandbox: an administrator allows one root-owned Chrome by hand. */
-export const SANDBOX_STEPS_URL = "https://github.com/milind-soni/ORIN/blob/main/docs/deploy-vps.md#ubuntu-2404-browser-sandbox";
+export const SANDBOX_STEPS_URL = "https://thepilab.in/orin";
 
 /** What Chrome prints before aborting when it cannot sandbox itself. */
 export const NO_SANDBOX_SIGNATURE = "No usable sandbox";

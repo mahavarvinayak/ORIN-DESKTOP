@@ -11,6 +11,7 @@ import { KEY_FIELD } from "./keys/KeyRow";
 import { OpenAiCompatCustomHeaders } from "./OpenAiCompatCustomHeaders";
 import { Select } from "./Select";
 import { useAddServer } from "./GlmServer";
+import { AI_PROVIDER_PRESETS, normalizeOpenAiCompatBaseUrl } from "../../shared/ai-provider-presets";
 
 export function modelIds(text: string): string[] {
   return [...new Set(text.split(/[,，、\s]+/).map((id) => id.trim()).filter(Boolean))];
@@ -132,7 +133,7 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
     "add",
     () => api("/api/instances/openai-compat", {
       method: "POST",
-      body: JSON.stringify({ displayName: name.trim(), url: url.trim(), key: key.trim(), ...(modelIds(models).length ? { models: modelIds(models) } : {}), ...(advanced && local ? { local: true } : {}) }),
+      body: JSON.stringify({ displayName: name.trim(), url: normalizeOpenAiCompatBaseUrl(url), key: key.trim(), ...(modelIds(models).length ? { models: modelIds(models) } : {}), ...(advanced && local ? { local: true } : {}) }),
     }).then(
       (added) => { keySaved("custom_endpoint", "settings", "unverified"); return added; },
       (cause: unknown) => { keySaved("custom_endpoint", "settings", "error"); throw cause; },
@@ -147,7 +148,7 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
       <p className="mb-2 text-[12px] leading-4 text-ink-secondary">{t("apiInstances.noShellHint")}</p>
       {servers.length === 0 && <p className="text-[12px] leading-4 text-ink-secondary">{t("apiInstances.empty")}</p>}
       {servers.map((server) => {
-        const newUrl = editUrl.trim().replace(/\/+$/, "");
+        const newUrl = normalizeOpenAiCompatBaseUrl(editUrl);
         const urlChanged = newUrl !== (server.url ?? "");
         const needsKey = urlChanged && !editKey.trim() && !server.placeholderKey && originChanged(server.url, newUrl);
         return (
@@ -250,14 +251,25 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
         );
       })}
       <div className="mt-2 flex flex-col gap-1.5">
-        <button
-          type="button"
-          onClick={() => { setName(GEMINI_PRESET.name); setUrl(GEMINI_PRESET.url); }}
+        <Select
+          value=""
+          aria-label="Fill from a provider preset"
           disabled={busy !== null}
-          className="ui-button self-end"
+          className="self-end"
+          onChange={(e) => {
+            const picked = AI_PROVIDER_PRESETS.find((preset) => preset.id === e.target.value);
+            if (!picked || picked.id === "custom") return;
+            setName(picked.label);
+            setUrl(picked.templateField ? picked.baseUrl : normalizeOpenAiCompatBaseUrl(picked.baseUrl));
+            if (picked.optionalKey && picked.placeholderKey && !key.trim()) setKey(picked.placeholderKey);
+            if (picked.local) setLocal(true);
+          }}
         >
-          {t("apiInstances.geminiPreset")}
-        </button>
+          <option value="">Fill from a provider preset…</option>
+          {AI_PROVIDER_PRESETS.filter((preset) => preset.id !== "custom").map((preset) => (
+            <option key={preset.id} value={preset.id}>{preset.label}</option>
+          ))}
+        </Select>
         {url.trim() === GEMINI_PRESET.url && <p className="text-[12px] leading-4 text-ink-secondary">{t("apiInstances.geminiKeyHint")}</p>}
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("apiInstances.name")} aria-label={t("apiInstances.name")}
           spellCheck={false} disabled={busy !== null} className={INPUT} />

@@ -12,6 +12,7 @@ import {
   ensurePython,
   ensureVenv,
   installPythonPackages,
+  type Downloader,
   type ProcessOutcome,
   type ProcessRunner,
 } from "./installer.ts";
@@ -49,6 +50,7 @@ export type CoreInstallResult = CoreInstallSuccess | CoreInstallFailure;
 export interface CoreInstallOptions {
   runner: ProcessRunner;
   store: LayerStateStore;
+  downloader?: Downloader;
   dataDir?: string;
   pin?: CorePythonPin;
   platform?: NodeJS.Platform;
@@ -104,6 +106,27 @@ export async function installCoreLayer(options: CoreInstallOptions): Promise<Cor
     pin.packages.every((pkg) => recorded[pkg.engine] !== undefined) &&
     existsSync(venvDir);
   if (alreadyInstalled) {
+    const at = now().toISOString();
+    const runtimeRecord = { uv: runtime.uv, python: pin.pythonVersion, venv: pin.venv };
+    for (const pkg of pin.packages) {
+      const card = store.read(pkg.engine);
+      if (!card?.installed || card.lastHealth?.status !== "ready") {
+        const installedAt = recorded[pkg.engine] ?? installed.installedAt ?? at;
+        store.updateWith(pkg.engine, (state) => ({
+          ...state,
+          version: pkg.version ?? pin.pythonVersion,
+          enabled: true,
+          lastHealth: { status: "ready", checkedAt: at },
+          installed: {
+            installedAt,
+            version: pkg.version ?? pin.pythonVersion,
+            directory: venvDir,
+            runtime: runtimeRecord,
+            engines: { ...(state.installed?.engines ?? {}), [pkg.engine]: installedAt },
+          },
+        }));
+      }
+    }
     return {
       ok: true,
       status: "already-installed",
@@ -118,7 +141,7 @@ export async function installCoreLayer(options: CoreInstallOptions): Promise<Cor
     options.ensureUv ??
     (() =>
       installUvLayer({
-        downloader: createFetchDownloader((url) => fetch(url)),
+        downloader: options.downloader ?? createFetchDownloader((url, init) => fetch(url, init)),
         store,
         dataDir,
         ...(options.platform === undefined ? {} : { platform: options.platform }),

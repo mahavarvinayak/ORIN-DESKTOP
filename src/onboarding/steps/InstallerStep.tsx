@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
+  AlertCircle,
   ArrowRight,
   Bot,
   Check,
   ChevronLeft,
   ChevronRight,
+  Circle,
   Cpu,
   Database,
   Layers,
@@ -19,7 +21,6 @@ import { serverFetch } from "@/lib/relay-server";
 
 export interface InstallerStepProps {
   onComplete: () => void;
-  onContinueInBackground?: () => void;
 }
 
 interface LayerRow {
@@ -220,7 +221,7 @@ function RosterPreview() {
   const agents = [
     { name: "Scout · Lead Hunter", model: "Gemini 2.5 Pro", active: true, state: "Enriching 42 SaaS founders" },
     { name: "Closer · Cold Email", model: "Claude Sonnet", active: false, state: "Drafting 3-step sequence" },
-    { name: "Linker · LinkedIn MCP", model: "Local Ollama", active: false, state: "Queued 18 profile visits" },
+    { name: "Linker · LinkedIn MCP", model: "Local Ollama", active: false, state: "Verified 18 founder profiles" },
     { name: "Analyst · ICP Grader", model: "GPT-4o-mini", active: false, state: "Scored 120 leads (avg 84)" },
   ];
   return (
@@ -402,7 +403,7 @@ function OutreachPreview() {
           <span className="size-2 rounded-full bg-emerald-400" />
         </div>
         <p className="mt-1.5 text-[11px] leading-4 text-slate-300">
-          Direct MCP bridge for profile lookup, smart connection notes, and inbox sync.
+          Read-only profile lookup and smart connection notes you can review and send yourself.
         </p>
         <div className="mt-2.5 space-y-1 font-mono text-[9.5px] text-slate-400">
           <div className="flex justify-between"><span>Daily cap guard</span><span className="text-emerald-300">ON</span></div>
@@ -428,7 +429,7 @@ function OutreachPreview() {
   );
 }
 
-export function InstallerStep({ onComplete, onContinueInBackground }: InstallerStepProps) {
+export function InstallerStep({ onComplete }: InstallerStepProps) {
   const [layers, setLayers] = useState<LayerRow[]>([]);
   const [slideIndex, setSlideIndex] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -481,6 +482,7 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
         // Keep polling quietly if server is still warming up
       }
     };
+    void serverFetch("/api/layers/start", { method: "POST" }).catch(() => {});
     void poll();
     const id = window.setInterval(() => void poll(), POLL_INTERVAL_MS);
     return () => {
@@ -544,11 +546,15 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
   const installComplete = layers.length > 0 && readyCount >= totalLayers && elapsedMs >= MIN_SHOWCASE_MS;
   const settledWithErrors =
     layers.length > 0 && installingLayers.length === 0 && failedLayers.length > 0 && readyCount + failedLayers.length >= totalLayers;
+
+  useEffect(() => {
+    if (settledWithErrors) setShowLayerDetails(true);
+  }, [settledWithErrors]);
   const currentSlide = SHOWCASE_SLIDES[slideIndex];
   const activeLayerName =
     installingLayers[0]?.name ??
     displayLayers.find((l) => !isLayerReady(l))?.name ??
-    "ORIN Engine Layers";
+    "required tools";
 
   return (
     <section
@@ -559,17 +565,21 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
       onMouseLeave={handlePointerLeave}
     >
       {/* Top Bar */}
-      <header className="flex items-center justify-between border-b border-white/[0.07] px-6 py-4 sm:px-10">
+      <header className="flex items-center justify-between border-b border-white/15 px-6 py-4 sm:px-10">
         <div className="flex items-center gap-3">
           <div className="flex size-8 items-center justify-center rounded-lg border border-amber-300/30 bg-amber-300/10">
             <Layers className="size-4 text-amber-300" aria-hidden="true" />
           </div>
           <div>
             <h1 id="orin-installer-title" tabIndex={-1} className="text-[14px] font-semibold tracking-tight text-white outline-none">
-              ORIN Engine Installer
+              Setting up ORIN
             </h1>
-            <p className="font-mono text-[11px] text-slate-400">
-              {installComplete ? "All backend layers verified & ready" : `Provisioning ${totalLayers} local lead-gen layers…`}
+            <p className="text-[12px] text-slate-400">
+              {installComplete
+                ? "All tools verified and ready"
+                : settledWithErrors
+                  ? "Some tools failed to install. Retry below to finish setup."
+                  : `Installing ${totalLayers} tools on this computer…`}
             </p>
           </div>
         </div>
@@ -623,7 +633,7 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
                   onClick={() => setSlideIndex(idx)}
                   aria-label={`View ${s.title}`}
                   className={cn(
-                    "h-1.5 rounded-full transition-all duration-300",
+                    "h-1.5 rounded-full transition-[width,background-color] duration-300",
                     idx === slideIndex ? "w-7 bg-amber-300" : "w-1.5 bg-white/20 hover:bg-white/40",
                   )}
                 />
@@ -645,7 +655,7 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
       </div>
 
       {/* Bottom: Real-Time 16-Layer Installer Progress Dock */}
-      <footer className="border-t border-white/[0.08] bg-[#0B0E15]/95 px-6 py-4 backdrop-blur-md sm:px-10">
+      <footer className="border-t border-white/15 bg-[#0B0E15] px-6 py-4 sm:px-10">
         <div className="mx-auto max-w-[1060px] space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 text-[13px]">
@@ -653,14 +663,16 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
                 <span className="flex size-5 items-center justify-center rounded-full bg-emerald-400/20 text-emerald-300">
                   <Check className="size-3.5" />
                 </span>
+              ) : settledWithErrors ? (
+                <AlertCircle className="size-4 text-rose-400" aria-hidden="true" />
               ) : (
-                <Loader2 className="size-4 animate-spin text-amber-300" />
+                <Loader2 className="size-4 animate-spin text-amber-300" aria-hidden="true" />
               )}
               <span className="font-medium text-white">
                 {installComplete
-                  ? `All ${totalLayers} ORIN engine layers verified & installed`
+                  ? `All ${totalLayers} tools installed and ready`
                   : settledWithErrors
-                    ? `${readyCount}/${totalLayers} installed (${failedLayers.length} need retry)`
+                    ? `${readyCount}/${totalLayers} ready (${failedLayers.length} need retry)`
                     : `Installing ${activeLayerName}…`}
               </span>
               <span className="font-mono text-[12px] text-slate-400">
@@ -675,7 +687,7 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
                 className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 font-mono text-[11px] text-slate-300 transition hover:border-white/20 hover:text-white"
               >
                 <Terminal className="size-3.5" />
-                {showLayerDetails ? "Hide layers" : "View layers"}
+                {showLayerDetails ? "Hide details" : "View details"}
               </button>
 
               {failedLayers.length > 0 ? (
@@ -692,19 +704,10 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
                 <button
                   type="button"
                   onClick={onComplete}
-                  className="inline-flex items-center gap-2 rounded-lg bg-amber-300 px-4 py-2 text-[13px] font-semibold text-slate-950 shadow-lg shadow-amber-300/15 transition hover:bg-amber-200"
+                  className="inline-flex items-center gap-2 rounded-lg bg-amber-300 px-4 py-2 text-[13px] font-semibold text-slate-950 transition-colors hover:bg-amber-200"
                 >
-                  Continue to Welcome
+                  Continue
                   <ArrowRight className="size-4" />
-                </button>
-              ) : (elapsedMs > 8000 || settledWithErrors) && onContinueInBackground ? (
-                <button
-                  type="button"
-                  onClick={onContinueInBackground}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3.5 py-1.5 text-[12px] text-slate-300 transition hover:bg-white/[0.06] hover:text-white"
-                >
-                  Finish in background
-                  <ArrowRight className="size-3.5" />
                 </button>
               ) : null}
             </div>
@@ -714,8 +717,8 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
             <div
               className={cn(
-                "h-full rounded-full transition-all duration-500 ease-out",
-                installComplete ? "bg-emerald-400" : "bg-gradient-to-r from-amber-400 via-amber-200 to-emerald-300",
+                "h-full rounded-full transition-[width,background-color] duration-500 ease-out",
+                installComplete ? "bg-emerald-400" : settledWithErrors ? "bg-rose-400" : "bg-amber-300",
               )}
               style={{ width: `${Math.max(4, progressPct)}%` }}
             />
@@ -734,16 +737,20 @@ export function InstallerStep({ onComplete, onContinueInBackground }: InstallerS
                     className={cn(
                       "flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[10.5px]",
                       err
-                        ? "border-rose-400/30 bg-rose-500/10"
-                        : "border-white/[0.06] bg-white/[0.02]",
+                        ? "border-rose-400/40 bg-rose-500/10"
+                        : done
+                          ? "border-emerald-400/30 bg-emerald-500/[0.06]"
+                          : "border-white/15 bg-white/[0.02]",
                     )}
                   >
                     {done ? (
                       <Check className="size-3 shrink-0 text-emerald-400" />
                     ) : err ? (
-                      <span className="size-2 shrink-0 rounded-full bg-rose-400" />
-                    ) : (
+                      <AlertCircle className="size-3 shrink-0 text-rose-400" />
+                    ) : layer.installing ? (
                       <Loader2 className="size-3 shrink-0 animate-spin text-amber-300" />
+                    ) : (
+                      <Circle className="size-2.5 shrink-0 text-slate-600" />
                     )}
                     <span className={cn("truncate", done ? "text-slate-200" : err ? "text-rose-200" : "text-slate-400")}>
                       {layer.name}

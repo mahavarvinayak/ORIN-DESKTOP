@@ -64,7 +64,9 @@ import {
   imageBytesLeft,
   imageSlotsLeft,
   imagesThatFit,
+  COMPOSER_FILE_ACCEPT,
   instanceTakesImages,
+  modelLikelyTextOnly,
   replyTargetTakesFocus,
   isLongPaste,
   pasteAttachment,
@@ -75,7 +77,7 @@ import {
 import { goalCoordinatorForComposer, jevRoomRoutingOn, openTaskWorking, roomRouteForComposer } from "@/lib/group-routing";
 import { composerForkOwner, composerPlaceholder, sendLabels, SIMPLE_COMPOSER, SIMPLE_CONTROL, slotColors } from "./composer-simple"; import { ComposerSendButton } from "./ComposerSendButton"; import { ComposerContextMenu } from "./ComposerContextMenu";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
-import { ApprovalChip, ComposerPlusMenu, GoalToggle } from "./ComposerPlusMenu";
+import { ApprovalChip, ComposerPlusMenu } from "./ComposerPlusMenu";
 import type { Place } from "@/lib/place";
 import { useThreadApproval } from "./thread-approval";
 import { useTallPill } from "./composer-wrap";
@@ -325,12 +327,6 @@ export function Composer({
     if (!slash || slash.start === dismissedSlashAt) return [];
     const available: ComposerSlashCommand[] = [];
     const builtIns = slash.start === 0; // Built-in commands only work at the start of a message; skills can be named anywhere.
-    if (builtIns && !group?.dm) available.push({
-      kind: "command",
-      id: "goal",
-      label: "/goal",
-      description: t(group ? "composer.command.goalDesc" : "composer.command.goalBotDesc"),
-    });
     if (builtIns && canLearn) {
       available.push({
         kind: "command",
@@ -519,7 +515,12 @@ export function Composer({
         imageSlots: imageSlotsLeft(attachments), imageBytes: imageBytesLeft(attachments),
       });
       added = keep ? taken.filter(keep) : taken; discardUnplacedAttachments(taken.filter((each) => !added.includes(each)));
-      if (added.length) addAttachments(added); if (notice) setAttachmentNotice(notice);
+      if (added.length) addAttachments(added);
+      const visionHint = !group && added.some((item) => item.kind === "image") && modelLikelyTextOnly(bot?.modelSelection?.model)
+        ? "Note: your selected model may not read images. Switch to a vision model if it cannot see the picture."
+        : null;
+      const combinedNotice = notice && visionHint ? `${notice} ${visionHint}` : (notice ?? visionHint);
+      if (combinedNotice) setAttachmentNotice(combinedNotice);
     } finally { changeDraftAttachmentPending(draftId, false); }
     refocusInput(escapesBefore);
     return added;
@@ -804,6 +805,7 @@ export function Composer({
             ref={fileInput}
             type="file"
             multiple
+            accept={COMPOSER_FILE_ACCEPT}
             className="hidden"
             onChange={(e) => {
               void pickFiles(e.target.files);
@@ -815,7 +817,6 @@ export function Composer({
             <div className="flex items-center gap-1 shrink-0">
               <ComposerPlusMenu onAttach={() => fileInput.current?.click()} goal={goal} teach={canLearn ? teachTask : undefined} />
               {/* Simple mode shows a mode's chip only while it is on, so a choice made in the + menu or the bot panel stays in view. */}
-              {goal?.on && <GoalToggle {...goal} />}
               {approvalChoice && profile && bot && approvalModeFor(bot) !== approvalModeFor(profile) && <ApprovalChip choice={approvalChoice} />}
             </div>
           )}

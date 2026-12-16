@@ -17,9 +17,12 @@ const TECHNICAL: RegExp[] = [
   /Unexpected token .* in JSON|is not valid JSON|Unexpected end of JSON input/,
   /^\S+(?: \S+){0,2} exited (?:with code )?(?:-?\d+|null|SIG[A-Z0-9]+)\b/,
   /^[a-z]+(?:_[a-z0-9]+)+$/,
+  /^no (?:internal )?route:/i,
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i,
 ];
 
 const KINDS: Array<[RegExp, LocaleKey]> = [
+  [/^no (?:internal )?route:/i, "error.plain.unsupported"],
   [UNREACHABLE, "error.plain.unreachable"],
   [/\b429\b|rate.?limit|too many requests/i, "error.plain.rateLimited"],
   [/overloaded|\b529\b|\b503\b|capacity|service unavailable/i, "error.plain.busy"],

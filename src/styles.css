@@ -168,7 +168,7 @@
      it is the page colour with a hairline ring, so it needs a tone (and a
      ring, transparent everywhere else) of its own. */
   --color-composer: #1f1f1f;
-  --color-composer-ring: #2a2a2a;
+  --color-composer-ring: #343434;
   /* popover and right-click menus. Same story as the composer: every skin
      but Daylight paints them in `card`, which there is the bot's bubble and
      a shade too grey for a menu. */
@@ -182,8 +182,8 @@
      there `raised` is pure white and a card is too. */
   --color-control: #282828;
   --color-hairline: #383838;
-  /* the 0.5px line where two panes meet: the sidebar and the chat */
-  --color-edge: color-mix(in srgb, var(--color-ink) 8%, transparent);
+  /* the 1px line where two panes meet: the sidebar and the chat */
+  --color-edge: color-mix(in srgb, var(--color-ink) 11%, transparent);
   /* the window's frame: its top bar and the rail of places, around the
      app's card (the sidebar and the chat). The sidebar's colour in every skin,
      so the bar, the rail and the sidebar read as one field. */
@@ -329,7 +329,7 @@
   --color-raised: #202020;
   --color-raised-hover: #2c2c2c;
   --color-composer: #1f1f1f;
-  --color-composer-ring: #2a2a2a;
+  --color-composer-ring: #343434;
   --color-card: #1f1f1f;
   --color-menu: #1f1f1f;    /* = card: unchanged */
   --color-menu-hover: #f5f5f50f;
@@ -354,7 +354,7 @@
   --color-scrollbar: #3d3d3d;
   --color-maus-line: #f5f5f5;
 
-  --color-edge: #f5f5f50f;
+  --color-edge: #f5f5f51c;
 
   --font-sans: "Geist Variable", -apple-system, BlinkMacSystemFont,
     "Segoe UI", system-ui, sans-serif;
@@ -1923,13 +1923,13 @@ body {
 /* Settings: cards and fields edge in one faint ink line. In Midnight and Daylight the sheet is opaque, in the page
    colour, with no shadow; every other skin keeps its glass. */
 [data-settings-look] {
-  --settings-edge: color-mix(in srgb, var(--color-ink) 10%, transparent);
+  --settings-edge: color-mix(in srgb, var(--color-ink) 12%, transparent);
   --switch-on: var(--color-accent);
   --switch-knob-on: #fff;
   --switch-outline: color-mix(in srgb, var(--color-ink) 50%, transparent);
 }
 :root[data-skin="midnight"] [data-settings-look] {
-  --settings-edge: color-mix(in srgb, var(--color-ink) 9%, transparent);
+  --settings-edge: color-mix(in srgb, var(--color-ink) 12%, transparent);
   --switch-outline: color-mix(in srgb, var(--color-ink) 40%, transparent);
 }
 :root:is([data-skin="midnight"], [data-skin="daylight"]) [data-settings-look] {
@@ -2000,20 +2000,20 @@ body {
 [data-settings-rows] > .contents:nth-child(n + 2 of :where(:not([hidden]))) > :first-child {
   background-image: linear-gradient(var(--settings-edge), var(--settings-edge));
   background-repeat: no-repeat;
-  background-size: calc(100% - 32px) 0.5px;
+  background-size: calc(100% - 32px) 1px;
   background-position: 16px 0;
 }
 /* Rows kept together in a `display: contents` wrapper (a group with a data hook) part from each other the same way. */
 [data-settings-rows] > .contents > :nth-child(n + 2 of :where(:not([hidden]))):not(.contents) {
   background-image: linear-gradient(var(--settings-edge), var(--settings-edge));
   background-repeat: no-repeat;
-  background-size: calc(100% - 32px) 0.5px;
+  background-size: calc(100% - 32px) 1px;
   background-position: 16px 0;
 }
 [data-settings-rows][data-settings-icons] > :nth-child(n + 2 of :where(:not([hidden]))):not(.contents),
 [data-settings-rows][data-settings-icons] > .contents:nth-child(n + 2 of :where(:not([hidden]))) > :first-child,
 [data-settings-rows][data-settings-icons] > .contents > :nth-child(n + 2 of :where(:not([hidden]))):not(.contents) {
-  background-size: calc(100% - 76px) 0.5px;
+  background-size: calc(100% - 76px) 1px;
   background-position: 60px 0;
 }
 /* Narrow cards (Â§6.12): below 480 a select, a segmented control or a wide button (one marked data-settings-drop, such as
@@ -2063,7 +2063,7 @@ body {
 }
 :root:is([data-skin="midnight"], [data-skin="daylight"]) [data-settings-look] .glass-rail {
   background: transparent;
-  border-right: 0.5px solid var(--settings-edge);
+  border-right: 1px solid var(--settings-edge);
 }
 :root:is([data-skin="midnight"], [data-skin="daylight"]) [data-settings-look] .glass-surface .bg-card {
   background-color: var(--color-menu);

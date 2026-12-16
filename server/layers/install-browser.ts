@@ -3,13 +3,13 @@
 // directory, and a target with no digest is a refusal, never a skipped check.
 // A second run whose record and executable are already in place does nothing.
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, normalize, resolve } from "node:path";
+import { basename, dirname, join, normalize, resolve, sep } from "node:path";
 
 import { writeFileAtomic } from "../atomic.ts";
 import { DATA_DIR } from "../config.ts";
 import { listZipSync, readZipMemberSync } from "../zip-archive.ts";
 import { downloadVerified, installBinary, type Downloader, type InstallResult } from "./installer.ts";
-import { browserExecutableName, resolveBrowserPin, type BrowserPin } from "./pins.ts";
+import { browserExecutableName, resolveBrowserPin, withOptionalMirror, type BrowserPin } from "./pins.ts";
 import type { LayerStateStore } from "./store.ts";
 
 export const BROWSER_ENGINE_IDS = ["obscura", "agent-browser"] as const;
@@ -69,23 +69,28 @@ function extractZipToDir(archiveBytes: Uint8Array, targetDir: string, expectedEx
     writeFileSync(zipPath, archiveBytes);
     const { records } = listZipSync(zipPath, { maxEntries: 4096, maxDirectoryBytes: 16 * 1024 * 1024 });
     const rootResolved = resolve(targetDir);
-    let foundExe: string | null = null;
+    const rootPrefix = rootResolved.endsWith(sep) ? rootResolved : rootResolved + sep;
+    const files: Array<{ member: NonNullable<(typeof records)[number]["member"]>; parts: string[] }> = [];
     for (const record of records) {
-      if (!record.member || record.name.endsWith("/")) continue;
+      if (!record.member || record.name.endsWith("/") || record.name.endsWith("\\")) continue;
       const cleanRel = normalize(record.name).replace(/^(\.\.(\/|\\|$))+/, "");
-      // Flatten single top-level directory if present or preserve relative layout safely inside targetDir
-      const parts = cleanRel.split(/[\\/]+/).filter(Boolean);
-      const relOut = parts.length > 1 && basename(record.name).toLowerCase() === expectedExeName.toLowerCase()
-        ? expectedExeName
-        : parts.join("/");
-      const outPath = resolve(targetDir, relOut);
-      if (!outPath.startsWith(rootResolved)) continue;
+      const parts = cleanRel.split(/[\\/]+/).filter((p) => Boolean(p) && p !== "." && p !== "..");
+      if (parts.length > 0) files.push({ member: record.member, parts });
+    }
+    // Strip shared wrapper folder(s) uniformly so the executable and its sibling DLLs stay together.
+    while (files.length > 0 && files.every((f) => f.parts.length > 1 && f.parts[0] === files[0]!.parts[0])) {
+      for (const f of files) f.parts.shift();
+    }
+    let foundExe: string | null = null;
+    const expectedLower = expectedExeName.toLowerCase();
+    for (const file of files) {
+      const outPath = resolve(targetDir, ...file.parts);
+      if (!outPath.startsWith(rootPrefix)) continue;
       mkdirSync(dirname(outPath), { recursive: true });
-      const data = readZipMemberSync(zipPath, record.member);
-      writeFileAtomic(outPath, data, { mode: basename(outPath).toLowerCase() === expectedExeName.toLowerCase() ? 0o755 : 0o644 });
-      if (basename(outPath).toLowerCase() === expectedExeName.toLowerCase()) {
-        foundExe = outPath;
-      }
+      const data = readZipMemberSync(zipPath, file.member);
+      const isExe = basename(outPath).toLowerCase() === expectedLower;
+      writeFileAtomic(outPath, data, { mode: isExe ? 0o755 : 0o644 });
+      if (isExe) foundExe = outPath;
     }
     const finalExe = foundExe ?? join(targetDir, expectedExeName);
     if (!existsSync(finalExe)) {
@@ -150,10 +155,12 @@ export async function installBrowserEngine(
   let finalSize = 0;
   let skipped = false;
 
+  const assetName = pin.url.split("/").pop();
+  const pinUrls = withOptionalMirror([pin.url], assetName ? `${engine}/${version}/${assetName}` : undefined);
   if (pin.url.toLowerCase().endsWith(".zip")) {
     let verified;
     try {
-      verified = await downloadVerified(options.downloader, [pin.url], pin.sha256, pin.size);
+      verified = await downloadVerified(options.downloader, pinUrls, pin.sha256, pin.size);
     } catch (error) {
       return { ok: false, engine, reason: "download-failed", detail: message(error) };
     }
@@ -169,7 +176,7 @@ export async function installBrowserEngine(
   } else {
     let result: InstallResult;
     try {
-      result = await installBinary(options.downloader, [pin.url], executable, pin.sha256, pin.size);
+      result = await installBinary(options.downloader, pinUrls, executable, pin.sha256, pin.size);
     } catch (error) {
       return { ok: false, engine, reason: "download-failed", detail: message(error) };
     }
@@ -210,9 +217,7 @@ export async function installBrowserEngine(
 }
 
 export async function installBrowserLayers(options: BrowserInstallOptions): Promise<BrowserInstallReport> {
-  const results: BrowserInstallResult[] = [];
-  for (const engine of options.engines ?? BROWSER_ENGINE_IDS) {
-    results.push(await installBrowserEngine(engine, options));
-  }
+  const engines = options.engines ?? BROWSER_ENGINE_IDS;
+  const results = await Promise.all(engines.map((engine) => installBrowserEngine(engine, options)));
   return { ok: results.every((result) => result.ok), results };
 }

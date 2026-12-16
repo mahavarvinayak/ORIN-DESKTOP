@@ -10,7 +10,7 @@ export interface LicenseStepProps {
   licenseKey: string;
   onChange: (key: string) => void;
   onNext: () => void;
-  onSkip: () => void;
+  onSkip?: () => void;
   onBack?: () => void;
 }
 
@@ -66,15 +66,15 @@ function statusNote(state: ActivationState, result: ActivationResult | null): { 
     case "grace":
       return { tone: "status", message: "Your license has expired, but it keeps working during the grace period. Renew it soon.", details: detailsLine(result) };
     case "expired":
-      return { tone: "alert", message: "This license has expired. Renew it, or continue in limited mode.", details: detailsLine(result) };
+      return { tone: "alert", message: "This license has expired. Renew it and enter your updated key to continue.", details: detailsLine(result) };
     case "invalid":
       return { tone: "alert", message: "This license isn't valid for this computer. Check the key and try again.", details: detailsLine(result) };
     case "error":
-      return { tone: "alert", message: "Couldn't check the license on the server. Try again, or continue in limited mode.", details: detailsLine(result) };
+      return { tone: "alert", message: "Couldn't check the license on the server. Check your connection and try again.", details: detailsLine(result) };
   }
 }
 
-export function LicenseStep({ licenseKey, onChange, onNext, onSkip, onBack }: LicenseStepProps) {
+export function LicenseStep({ licenseKey, onChange, onNext, onBack }: LicenseStepProps) {
   const [revealed, setRevealed] = useState(false);
   const [touched, setTouched] = useState(false);
   const [state, setState] = useState<ActivationState>("idle");
@@ -141,7 +141,7 @@ export function LicenseStep({ licenseKey, onChange, onNext, onSkip, onBack }: Li
             {revealed ? <EyeOff className="size-4" aria-hidden="true" /> : <Eye className="size-4" aria-hidden="true" />}
           </button>
         </div>
-        <FieldError id="orin-license-key-error" message={touched && empty ? "Enter your license key, or continue in limited mode." : undefined} />
+        <FieldError id="orin-license-key-error" message={touched && empty ? "Enter your license key to activate ORIN." : undefined} />
       </div>
 
       {note ? (
@@ -159,7 +159,7 @@ export function LicenseStep({ licenseKey, onChange, onNext, onSkip, onBack }: Li
       <StepActions>
         {onBack ? <button type="button" className={QUIET_BUTTON} onClick={onBack} disabled={checking}>Back</button> : null}
         {settled ? (
-          <button type="button" className={PRIMARY_BUTTON} onClick={onNext}>Install ORIN Engine</button>
+          <button type="button" className={PRIMARY_BUTTON} onClick={onNext}>Go to Install</button>
         ) : (
           <button
             type="button"
@@ -171,7 +171,6 @@ export function LicenseStep({ licenseKey, onChange, onNext, onSkip, onBack }: Li
             {checking ? <span className="flex items-center gap-2"><Spinner />Checking…</span> : "Activate"}
           </button>
         )}
-        <button type="button" className={QUIET_BUTTON} onClick={onSkip} disabled={checking}>Continue in limited mode</button>
       </StepActions>
     </section>
   );

@@ -18,6 +18,7 @@ import {
 import { api } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { copyText } from "@/lib/copy-text";
+import { installUpdate, updaterMessage, useUpdaterState } from "@/lib/updater";
 import { openExternalLink } from "@/lib/app-links";
 import { crmClient } from "@/crm/api/client";
 import { LinkedInGuardCard } from "@/crm/components/LinkedInGuardCard";
@@ -61,19 +62,22 @@ const EMAIL_PROVIDERS: EmailToolkit[] = [
 
 export function OrinEmailLinkedInPage() {
   const [brokerReady, setBrokerReady] = useState(false);
+  const [licensed, setLicensed] = useState<boolean | null>(null);
   const [connectedMap, setConnectedMap] = useState<Record<string, { accounts?: Array<{ id: string; alias?: string }> }>>({});
   const [linkedin, setLinkedin] = useState<ConnectionView | null>(null);
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState<string | null>(null);
+  const [disconnecting, setDisconnecting] = useState<string | null>(null);
   const [linkedinBusy, setLinkedinBusy] = useState<"connect" | "test" | "disconnect" | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [connRes, liRes] = await Promise.allSettled([
+      const [connRes, liRes, licRes] = await Promise.allSettled([
         api<{ configured?: boolean; services?: Record<string, { accounts?: Array<{ id: string; alias?: string }> }> }>("/api/connectors/connected"),
         crmClient.connections.list(),
+        api<LicenseStatusResponse>("/api/license"),
       ]);
       if (connRes.status === "fulfilled" && connRes.value) {
         setBrokerReady(Boolean(connRes.value.configured));
@@ -82,6 +86,11 @@ export function OrinEmailLinkedInPage() {
       if (liRes.status === "fulfilled" && Array.isArray(liRes.value)) {
         const found = liRes.value.find((c) => c.kind === "linkedin") ?? null;
         setLinkedin(found);
+      }
+      if (licRes.status === "fulfilled" && licRes.value) {
+        setLicensed(Boolean(licRes.value.orin?.active));
+      } else {
+        setLicensed(false);
       }
     } finally {
       setLoading(false);
@@ -108,9 +117,29 @@ export function OrinEmailLinkedInPage() {
         setStatusMsg({ ok: false, text: res?.error ?? `Could not start ${label} authorization.` });
       }
     } catch (e) {
-      setStatusMsg({ ok: false, text: e instanceof Error ? e.message : "Authorization failed" });
+      const msg = e instanceof Error ? e.message : "Authorization failed";
+      const isLic = /403|license/i.test(msg);
+      setStatusMsg({
+        ok: false,
+        text: isLic ? "One-click sign-in requires an active ORIN license. Activate your license first, or use SMTP / IMAP below." : msg,
+      });
     } finally {
       setConnecting(null);
+    }
+  };
+
+  const disconnectMail = async (slug: string, accountId: string, display: string) => {
+    const busyKey = `${slug}:${accountId}`;
+    setDisconnecting(busyKey);
+    setStatusMsg(null);
+    try {
+      await api(`/api/connectors/${encodeURIComponent(slug)}/accounts/${encodeURIComponent(accountId)}`, { method: "DELETE" });
+      setStatusMsg({ ok: true, text: `Disconnected ${display}.` });
+      await load();
+    } catch (e) {
+      setStatusMsg({ ok: false, text: e instanceof Error ? e.message : `Could not disconnect ${display}.` });
+    } finally {
+      setDisconnecting(null);
     }
   };
 
@@ -143,12 +172,13 @@ export function OrinEmailLinkedInPage() {
   };
 
   const liConnected = linkedin?.status === "connected";
+  const oauthReady = brokerReady && licensed === true;
 
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-2">
         <p className="text-[12.5px] text-ink-secondary">
-          Connect your outbound Email accounts and an optional LinkedIn session (read-only). Managed OAuth runs securely through ORIN Cloud Broker.
+          Connect your outbound email accounts and an optional read-only LinkedIn session. One-click sign-in runs securely through ORIN.
         </p>
         <button
           type="button"
@@ -175,52 +205,86 @@ export function OrinEmailLinkedInPage() {
       )}
 
       {/* 1. Email OAuth via ORIN Managed Composio Broker */}
-      <SettingsGroup label="Email (Managed OAuth)" block="composio-email">
+      <SettingsGroup label="Email (One-Click Sign In)" block="composio-email">
         <SettingsRows>
           <SettingRow
             title="ORIN Email OAuth Bridge"
-            subtitle={brokerReady ? "Ready — click any provider below to authorize in one click" : "Activate your ORIN license to enable managed OAuth"}
+            subtitle={
+              licensed === false
+                ? "Activate your ORIN license to enable one-click Gmail and Outlook sign-in (or use SMTP / IMAP below)"
+                : oauthReady
+                  ? "Ready — click any provider below to authorize in one click"
+                  : loading
+                    ? "Checking managed OAuth status..."
+                    : "One-click email sign-in is unavailable right now"
+            }
           >
             <span
               className={cn(
                 "rounded-full px-2.5 py-0.5 text-[12px] font-medium",
-                brokerReady ? "bg-success/15 text-success" : "bg-ink/10 text-ink-secondary",
+                oauthReady ? "bg-success/15 text-success" : "bg-ink/10 text-ink-secondary",
               )}
             >
-              {brokerReady ? "Ready" : "Unavailable"}
+              {licensed === false ? "License needed" : oauthReady ? "Ready" : "Unavailable"}
             </span>
           </SettingRow>
 
           {EMAIL_PROVIDERS.map((provider) => {
-            const count = connectedMap[provider.slug]?.accounts?.length ?? 0;
+            const accounts = connectedMap[provider.slug]?.accounts ?? [];
+            const count = accounts.length;
             const isBusy = connecting === provider.slug;
             return (
-              <SettingRow key={provider.slug} title={provider.label} subtitle={provider.blurb}>
-                <div className="flex items-center gap-2">
-                  {provider.slug === "gmail" ? <GmailLogo size={18} /> : provider.slug === "outlook" ? <OutlookLogo size={18} /> : <Mail size={16} />}
-                  {count > 0 && (
-                    <span className="rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">
-                      {count} connected
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    disabled={!brokerReady || connecting !== null}
-                    onClick={() => void authorizeMail(provider.slug, provider.label)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-raised px-3 py-1.5 text-[12px] font-medium text-ink hover:bg-raised-hover disabled:opacity-45"
-                  >
-                    {isBusy ? <Loader2 size={13} className="animate-spin" /> : <ExternalLink size={12} />}
-                    {count > 0 ? "Add account" : "Connect"}
-                  </button>
-                </div>
-              </SettingRow>
+              <div key={provider.slug}>
+                <SettingRow title={provider.label} subtitle={provider.blurb}>
+                  <div className="flex items-center gap-2">
+                    {provider.slug === "gmail" ? <GmailLogo size={18} /> : provider.slug === "outlook" ? <OutlookLogo size={18} /> : <Mail size={16} />}
+                    {count > 0 && (
+                      <span className="rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">
+                        {count} connected
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!oauthReady || connecting !== null}
+                      onClick={() => void authorizeMail(provider.slug, provider.label)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-raised px-3 py-1.5 text-[12px] font-medium text-ink hover:bg-raised-hover disabled:opacity-45"
+                    >
+                      {isBusy ? <Loader2 size={13} className="animate-spin" /> : <ExternalLink size={12} />}
+                      {count > 0 ? "Add account" : "Connect"}
+                    </button>
+                  </div>
+                </SettingRow>
+                {accounts.length > 0 && (
+                  <div className="flex flex-wrap gap-2 px-4 pb-3">
+                    {accounts.map((acc) => {
+                      const display = acc.alias?.trim() || acc.id;
+                      const busyKey = `${provider.slug}:${acc.id}`;
+                      const removing = disconnecting === busyKey;
+                      return (
+                        <div key={acc.id} className="inline-flex items-center gap-2 rounded-lg border border-hairline bg-panel px-2.5 py-1 text-[12px] text-ink">
+                          <span className="max-w-[220px] truncate">{display}</span>
+                          <button
+                            type="button"
+                            disabled={disconnecting !== null}
+                            onClick={() => void disconnectMail(provider.slug, acc.id, display)}
+                            className="inline-flex items-center gap-1 text-[11px] text-ink-secondary hover:text-danger disabled:opacity-45"
+                          >
+                            {removing ? <Loader2 size={11} className="animate-spin" /> : <Unplug size={11} />}
+                            Disconnect
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             );
           })}
         </SettingsRows>
       </SettingsGroup>
 
       {/* 2. Direct SMTP / IMAP Mailbox */}
-      <SettingsGroup label="Direct Mailbox (Any Custom SMTP / IMAP Domain)" block="direct-email">
+      <SettingsGroup label="Direct Mailbox (SMTP / IMAP)" block="direct-email">
         <EmailCard />
       </SettingsGroup>
 
@@ -307,7 +371,7 @@ export function OrinCrmLayersPage() {
     <div className="space-y-6">
       <SettingsGroup label="Ideal Customer Profile (ICP)" block="crm-icp">
         <SettingsRows>
-          <SettingRow title="Saved Target ICP" subtitle={icpLoaded ? (icpSummary || "Configured during onboarding or via /api/icp") : "Loading..."}>
+          <SettingRow title="Saved Target ICP" subtitle={icpLoaded ? (icpSummary || "Set up during onboarding or update anytime in chat") : "Loading..."}>
             <Target size={16} className="text-ink-secondary" />
           </SettingRow>
         </SettingsRows>
@@ -330,6 +394,46 @@ interface LicenseStatusResponse {
   };
 }
 
+function AppUpdatesRow() {
+  const updater = useUpdaterState();
+  const [checkedOnce, setCheckedOnce] = useState(false);
+  const hasBridge = typeof window !== "undefined" && Boolean(window.ogb?.updater);
+  const status = updater?.status ?? "idle";
+  const busy = status === "checking" || status === "downloading" || status === "preparing" || status === "installing";
+  let subtitle = "Checks automatically when a release feed is configured";
+  if (status === "checking") subtitle = "Checking for updates...";
+  else if (status === "downloading") {
+    const pct = typeof updater?.percent === "number" ? ` (${Math.round(updater.percent)}%)` : "";
+    subtitle = `Downloading ORIN ${updater?.version ?? ""}${pct}`.trim();
+  } else if (status === "preparing") subtitle = "Preparing update...";
+  else if (status === "downloaded") subtitle = `ORIN ${updater?.version ?? "new version"} is ready to install`;
+  else if (status === "installing") subtitle = "Restarting to apply update...";
+  else if (status === "error") subtitle = updaterMessage(updater) ?? "Could not check for updates.";
+  else if (checkedOnce && status === "idle") subtitle = "You are on the latest version";
+  return (
+    <SettingRow title="App Updates" subtitle={subtitle}>
+      {status === "downloaded" ? (
+        <button
+          type="button"
+          onClick={() => void installUpdate()}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-white"
+        >
+          Restart to update
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled={busy || !hasBridge}
+          onClick={() => { setCheckedOnce(true); void window.ogb?.updater?.check(); }}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-hairline/60 bg-raised/60 px-3 py-1.5 text-[12px] font-medium text-ink hover:bg-raised disabled:opacity-50"
+        >
+          {busy ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+          {busy ? "Checking..." : "Check for updates"}
+        </button>
+      )}
+    </SettingRow>
+  );
+}
 export function OrinLicenseDiagnosticsPage() {
   const [licenseInfo, setLicenseInfo] = useState<LicenseStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -396,13 +500,13 @@ export function OrinLicenseDiagnosticsPage() {
 
   return (
     <div className="space-y-6">
-      <SettingsGroup label="ORIN License (Ed25519 Hardware-Bound)" block="orin-license">
+      <SettingsGroup label="ORIN License" block="orin-license">
         <SettingsRows>
           <SettingRow
             title="License Status"
             subtitle={
               loading
-                ? "Verifying local Ed25519 license..."
+                ? "Checking your license..."
                 : isActive
                   ? `${orin?.plan ?? "ORIN Pro"}${orin?.holder ? ` · Licensed to ${orin.holder}` : ""}`
                   : "No active ORIN license found on this machine"
@@ -502,11 +606,12 @@ export function OrinLicenseDiagnosticsPage() {
         </SettingsRows>
       </SettingsGroup>
 
-      <SettingsGroup label="Local Server Diagnostics" block="diagnostics">
+      <SettingsGroup label="App & Updates" block="diagnostics">
         <SettingsRows>
           <SettingRow title="ORIN Version" subtitle="Local workstation build">
             <span className="font-mono text-[12px] text-ink-secondary">{health?.version ?? "0.1.0"}</span>
           </SettingRow>
+          <AppUpdatesRow />
           <SettingRow title="Server Process PID" subtitle={`Isolated loopback engine on port ${window.location.port || "9899"}`}>
             <span className="font-mono text-[12px] text-ink-secondary">{health?.pid ?? "running"}</span>
           </SettingRow>

@@ -30,7 +30,6 @@ import { botTextShowsSpeaker, laterTextOwns, runShowsSpeaker } from "@/lib/room-
 import { defaultResponderName, groupResponseHint, jevRoomRoutingOn } from "@/lib/group-routing";
 import { FailedTurnRow, MessageBoundary } from "./ChatView";
 import { useAdvancedMode } from "@/lib/interface-mode";
-import { useCanReact } from "./Reactions";
 import { ClusterLabel } from "./RoomClusterLabel";
 import { PHONE_LAYOUT, useMediaQuery } from "@/lib/use-media-query";
 import { CancelledTurnRow } from "./CancelledTurnRow";
@@ -154,7 +153,7 @@ export const Transcript = memo(function Transcript({
   const phone = useMediaQuery(PHONE_LAYOUT);
   const showThreads = useShowThreads();
   const showToolCalls = showToolCallsEnabled(config);
-  const canReact = useCanReact(group.threadId); const teammatePeers = useTeammates().peers;
+  const teammatePeers = useTeammates().peers;
   const memberOf = (id?: string) => members.find((b) => b.id === id), speakingNow = roomThreadSpeakerId(group, group.threadId);
   const messages = useLiveTranscriptLayout(group.threadId, saved, transcript, useMemo(() => roomLiveSpeaker(members, speakingNow), [members, speakingNow]));
   const folds = useMemo(() => roomTurnFolds(messages), [messages, locale]);
@@ -195,7 +194,7 @@ export const Transcript = memo(function Transcript({
   const textRow = (message: Message, emerging: boolean, eager: boolean) => (
     <RoomTextMessage groupId={group.id} threadId={group.threadId} dm={Boolean(group.dm)} pinned={group.pinnedMessageId === message.id} working={roomBusy}
       message={message} members={members} replyTarget={message.replyToId ? byId.get(message.replyToId) : undefined}
-      emerging={emerging} eager={eager} onReply={onReply} canReact={canReact} phone={phone} locale={locale} localVoice={localVoice} />
+      emerging={emerging} eager={eager} onReply={onReply} phone={phone} locale={locale} localVoice={localVoice} />
   );
   const unreadIds = useMemo(() => unreadMessageIds(messages, unreadDividerId), [messages, unreadDividerId]);
   // A send keeps one row from its optimistic stand-in to the server's copy (lib/transcript-row-keys).

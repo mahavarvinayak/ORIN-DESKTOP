@@ -158,6 +158,31 @@ export class AttachError extends Error {
   }
 }
 
+export const BLOCKED_ATTACHMENT_EXTENSIONS: ReadonlySet<string> = new Set([
+  "exe", "msi", "msp", "msu", "bat", "cmd", "com", "scr", "pif",
+  "ps1", "psm1", "psd1", "vbs", "vbe", "jse", "wsf", "wsh", "hta",
+  "cpl", "dll", "sys", "drv", "lnk", "inf", "reg", "jar", "sh",
+  "app", "dmg", "pkg", "deb", "rpm", "iso", "img",
+]);
+
+export const COMPOSER_FILE_ACCEPT =
+  "image/png,image/jpeg,image/gif,image/webp,.txt,.md,.csv,.tsv,.json,.pdf,.rtf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.mp3,.wav,.m4a,.ogg,.opus,.aac,.flac,.mp4,.m4v,.mov,.zip,.tar,.gz,.tgz,.7z,.rar";
+
+export function isBlockedAttachmentName(name: string): boolean {
+  const trimmed = name.trim().toLowerCase();
+  const dot = trimmed.lastIndexOf(".");
+  if (dot <= 0) return false;
+  return BLOCKED_ATTACHMENT_EXTENSIONS.has(trimmed.slice(dot + 1));
+}
+
+const VISION_MODEL_HINT = /\b(vl|vision|pixtral|llava|qvq|internvl|minicpm-v|omni|gpt-4o|gpt-4\.1|gpt-4\.5|gpt-5|claude|gemini|llama-4-scout|llama-4-maverick|nova-pro|nova-lite|nova-premier)\b|gpt-4o|gpt-4\.1|gpt-5|-vl\b/i;
+const TEXT_ONLY_MODEL_HINT = /\b(deepseek-r1|deepseek-reasoner|deepseek-chat|deepseek-coder|gpt-3\.5|o1-mini|o3-mini|llama-3\.1|llama-3\.3|llama3\.1|llama3\.2|llama3\.3|qwen2\.5|qwen-2\.5|qwen3|mistral-7b|mixtral|gemma-2|phi-3-mini|sarvam-|codestral|command-r)\b/i;
+
+export function modelLikelyTextOnly(modelId: string | undefined): boolean {
+  const id = (modelId ?? "").trim();
+  if (!id || VISION_MODEL_HINT.test(id)) return false;
+  return TEXT_ONLY_MODEL_HINT.test(id);
+}
 const DOCUMENT_MIMES: Readonly<Record<string, string>> = {
   txt: "text/plain",
   md: "text/markdown",
@@ -397,6 +422,7 @@ export async function imageAttachmentFromFile(
 /** Copied into the private store so the companion route never sees an arbitrary Finder path.
  * `anyType` sends a file of any other type, which the server keeps as a plain download. */
 export async function fileAttachmentFromFile(file: File, anyType = false): Promise<FileAttachment | null> {
+  if (isBlockedAttachmentName(file.name)) return null;
   const declared = file.type.split(";", 1)[0]!.trim().toLowerCase();
   const extension = file.name.split(".").at(-1)?.toLowerCase() ?? "";
   const video = ACCEPTED_VIDEO_MIMES.has(declared) ? declared : VIDEO_MIMES_BY_EXTENSION[extension];
@@ -817,6 +843,7 @@ export async function intakeFiles<T extends DroppedFile & { type: string }>(
   const inPlace = new Map<T, FileAttachment>();
   if (_opts.localPath) {
     for (const file of _files) {
+      if (isBlockedAttachmentName(file.name)) continue;
       if (!overflow.has(file) && file.size <= (allowImages && isImageFile(file) ? IMAGE_MAX_BYTES : FILE_MAX_BYTES)) continue;
       let path = "";
       try {
@@ -843,6 +870,14 @@ export async function intakeFiles<T extends DroppedFile & { type: string }>(
     uploadError?: AttachProblem;
     uploadErrorText?: string;
   }> => {
+    if (isBlockedAttachmentName(file.name)) {
+      return {
+        attachments: [],
+        rejectedNames: [],
+        uploadError: { kind: "upload-failed", name: file.name, reason: "Executable and installer files cannot be attached" },
+        uploadErrorText: `${file.name}: Executable and installer files cannot be attached`,
+      };
+    }
     const located = inPlace.get(file);
     if (located) return { attachments: [located], rejectedNames: [] };
     if (allowImages && isImageFile(file)) {

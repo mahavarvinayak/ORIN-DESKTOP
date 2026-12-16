@@ -3,12 +3,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { mkdirSync } from "node:fs";
 import { basename } from "node:path";
 
+import { isHiddenDisabledDriver } from "../shared/ai-provider-presets.ts";
 import { approvalModeFor } from "../shared/approval-mode.ts";
 import { failedTurnTool } from "../shared/failed-turn.ts";
 import { isPersistentQuestionCard } from "../shared/ask-question.ts";
 import type { ResolvedSender } from "../shared/wire.ts";
 import { admit } from "./admission.ts";
 import { saveImage } from "./attachments.ts";
+import { ADDED_ENDPOINT_PREFIX } from "./openai-compat-endpoints.ts";
 import { autoVerdict, deliverFullAccessApproval, undeliveredApprovalTool } from "./auto-approve.ts";
 import { commandAllowlistCandidate, type CommandAllowlistStore } from "./command-allowlist.ts";
 import * as composio from "./composio.ts";
@@ -29,7 +31,7 @@ import { AGENTS_NODE_FLAG, SPAWNED_PROXIES } from "./proxy-paths.ts";
 import { redactSecretsInText } from "./redact.ts";
 import type { RequestAuth } from "./request-auth.ts";
 import { createInternalChiefTeamRoutes } from "./routes/internal-chief-team.ts";
-import { createInternalModelRoutes } from "./routes/internal-models.ts";
+import { createInternalModelRoutes, modelMenu } from "./routes/internal-models.ts";
 import { dispatchRoutes, type RouteHandler } from "./routes/table.ts";
 import type { RoutineManager } from "./routines.ts";
 import { RuntimeCoordinator } from "./runtime-coordinator.ts";
@@ -94,7 +96,20 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
   const groupTurnOperations = new Map<string, Set<{ threadId: string; botId: string; cancelled: boolean }>>();
   const retiredTurns = new Set<string>();
   const stoppedTurns = new Set<string>();
+  const erroredTurns = new Set<string>();
   const activeRootWaiters = new Map<string, { resolve(result: HostTurnResult): void; texts: string[] }>();
+  const activeRootGenerationByThread = new Map<string, string>();
+  const activeCoordinatorNodeByThread = new Map<string, string>();
+
+  function finishCoordinatorRoot(threadId: string, result: HostTurnResult): void {
+    activeCoordinatorNodeByThread.delete(threadId);
+    const rootGen = activeRootGenerationByThread.get(threadId);
+    if (!rootGen) return;
+    activeRootGenerationByThread.delete(threadId);
+    try {
+      coordinator.endTurn(rootGen, result);
+    } catch {}
+  }
 
   const emailHost = createEmailHost({
     service: deps.emailService,
@@ -288,12 +303,33 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
   });
 
   function resolveFallbackInstance(preferred?: ModelSelection): { instance: ProviderInstance; selection: ModelSelection } | null {
-    if (preferred) {
+    if (preferred?.instanceId) {
       const exact = registry.get(preferred.instanceId);
-      if (exact) return { instance: exact, selection: preferred };
+      if (exact && exact.enabled !== false && !isHiddenDisabledDriver(exact.driverKind)) {
+        return { instance: exact, selection: { ...preferred, model: preferred.model || exact.models?.default || "" } };
+      }
     }
-    const instances = registry.instances().filter((i) => i.enabled !== false);
-    const chosen = instances.find((i) => i.models?.default) ?? instances[0];
+    const saved = deps.cfg().defaultModelSelection;
+    if (saved?.instanceId && saved.model) {
+      const inst = registry.get(saved.instanceId);
+      if (inst && inst.enabled !== false && !isHiddenDisabledDriver(inst.driverKind)) {
+        return { instance: inst, selection: saved };
+      }
+    }
+    const instances = registry.instances().filter((i) => i.enabled !== false && !isHiddenDisabledDriver(i.driverKind));
+    const isReady = (i: ProviderInstance) => {
+      const snap = registry.lastSnapshot(i.instanceId);
+      return snap?.state === "available" && snap.authenticated !== false;
+    };
+    const isAddedCompat = (i: ProviderInstance) =>
+      i.driverKind === "openai-compat" && i.instanceId.startsWith(ADDED_ENDPOINT_PREFIX);
+    const chosen =
+      instances.find((i) => isAddedCompat(i) && isReady(i)) ??
+      instances.find((i) => i.driverKind === "openai-compat" && isReady(i)) ??
+      instances.find((i) => isReady(i)) ??
+      instances.find((i) => isAddedCompat(i)) ??
+      instances.find((i) => i.models?.default) ??
+      instances[0];
     if (!chosen) return null;
     return {
       instance: chosen,
@@ -333,6 +369,13 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     directTurnDispatchClaims.delete(threadId);
     directTurnBots.delete(threadId);
     runningTurnEngines.delete(threadId);
+    liveTurnByThread.delete(threadId);
+    const waiter = activeRootWaiters.get(threadId);
+    if (waiter) {
+      activeRootWaiters.delete(threadId);
+      waiter.resolve({ ok: false, text: "Stopped by user." });
+    }
+    finishCoordinatorRoot(threadId, { ok: false, text: "Stopped by user." });
     if (store.taskByThread(botId, threadId)) store.setTaskActivity(botId, threadId, "idle");
     store.setActivity(botId, "idle", threadId);
   }
@@ -459,7 +502,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     const resolved = resolveFallbackInstance(bot.modelSelection);
     if (!resolved) {
       throw new DirectSendRefused(409, {
-        error: "No AI engine is configured yet. Open Settings → Engines & Harness to connect Claude, Codex, Antigravity, Gemini, or an API key.",
+        error: "No AI provider is configured yet. Open Settings → AI & Models to connect a provider or paste an API key.",
         code: "no_ai",
       });
     }
@@ -471,6 +514,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     directTurnBots.set(threadId, bot);
     activeInternalGenerationByThread.set(threadId, generation);
     stoppedTurns.delete(threadId);
+    erroredTurns.delete(threadId);
 
     const userMessage =
       opts.userMessage ??
@@ -496,7 +540,10 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
           level: approvalModeFor(bot),
           origin: opts.unattended ? { kind: "outside" } : { kind: "user", request: text.slice(0, 200) },
         });
+        activeRootGenerationByThread.set(threadId, generation);
       } catch {}
+    } else {
+      activeCoordinatorNodeByThread.set(threadId, opts.coordinatorNodeId);
     }
 
     const cwd = bot.cwd || workspaceDir(bot.id);
@@ -559,6 +606,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       });
       activeRootWaiters.get(threadId)?.resolve({ ok: false, text: errMsg });
       activeRootWaiters.delete(threadId);
+      finishCoordinatorRoot(threadId, { ok: false, text: errMsg });
       throw err;
     } finally {
       if (directTurnDispatchClaims.get(threadId) === claim) {
@@ -926,7 +974,10 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
         }
 
         case "turn.completed":
-        case "session.exited": {
+        case "session.exited":
+        case "cap.exhausted":
+        case "runtime.error": {
+          if (event.type === "runtime.error" && event.terminal === false) break;
           runningTurnEngines.delete(event.threadId);
           directTurnDispatchClaims.delete(event.threadId);
           directTurnBots.delete(event.threadId);
@@ -936,17 +987,31 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
             if (store.taskByThread(bot.id, event.threadId)) store.setTaskActivity(bot.id, event.threadId, "idle");
             store.setActivity(bot.id, "idle", event.threadId);
           }
-          if (event.type === "turn.completed" && !event.ok && event.stopReason && !stoppedTurns.has(event.threadId)) {
-            pushMsg({ role: "bot", kind: "activity", tool: failedTurnTool(event.stopReason) });
+          if (!stoppedTurns.has(event.threadId) && !erroredTurns.has(event.threadId)) {
+            let reason: string | null = null;
+            if (event.type === "turn.completed" && !event.ok && event.stopReason) reason = event.stopReason;
+            else if (event.type === "cap.exhausted") reason = "Stopped after reaching the step limit for this turn.";
+            else if (event.type === "runtime.error") reason = event.message?.trim() || "The AI engine stopped unexpectedly.";
+            if (reason) {
+              erroredTurns.add(event.threadId);
+              pushMsg({ role: "bot", kind: "activity", tool: failedTurnTool(reason) });
+            }
           }
+          const turnOk = event.type === "turn.completed" ? event.ok : false;
+          const fallbackErr = event.type === "runtime.error" ? event.message?.trim() || "" : "";
           const waiter = activeRootWaiters.get(event.threadId);
+          let resultText = "";
           if (waiter) {
             activeRootWaiters.delete(event.threadId);
-            waiter.resolve({
-              ok: event.type === "turn.completed" ? event.ok : false,
-              text: waiter.texts.join("\n").trim(),
-            });
+            resultText = waiter.texts.join("\n").trim() || fallbackErr;
+            waiter.resolve({ ok: turnOk, text: resultText });
+          } else {
+            const lastBot = [...store.messagesFor(event.threadId)].reverse().find(
+              (m) => m.role === "bot" && m.kind === "text" && typeof m.text === "string" && m.text.trim(),
+            );
+            resultText = lastBot?.text?.trim() || fallbackErr;
           }
+          finishCoordinatorRoot(event.threadId, { ok: turnOk, text: resultText });
           liveTurnByThread.delete(event.threadId);
           queueMicrotask(drainQueuedSends);
           break;
@@ -1012,7 +1077,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       teams: () => [...store.sections],
       bots: () => store.bots,
       instances: async () =>
-        registry.instances().map((i) => ({
+        registry.instances().filter((i) => !isHiddenDisabledDriver(i.driverKind)).map((i) => ({
           instanceId: i.instanceId,
           driverKind: i.driverKind,
           displayName: i.displayName ?? i.driverKind,
@@ -1026,7 +1091,40 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       requireActive: () => {
         if (cap.revoked) throw Object.assign(new Error("Turn ended"), { status: 401 });
       },
-      menu: () => null,
+      menu: (search) => {
+        const liveBot = store.bot(cap.botId);
+        if (!liveBot) return null;
+        const engines = registry.instances()
+          .filter((i) => i.enabled !== false && !isHiddenDisabledDriver(i.driverKind))
+          .map((i) => ({
+            instanceId: i.instanceId,
+            driverKind: i.driverKind,
+            displayName: i.displayName,
+            models: i.models,
+            adapter: i.adapter,
+          }));
+        return modelMenu({
+          engines,
+          current: liveBot.modelSelection,
+          pinned: [],
+          refusal: () => null,
+          down: (engine) => {
+            const snap = registry.lastSnapshot(engine.instanceId);
+            if (snap && snap.state === "unavailable") {
+              return { why: snap.reason ?? "Not available right now.", connect: "Open Settings → AI to configure or start this provider." };
+            }
+            return null;
+          },
+          signedOut: (engine) => {
+            const snap = registry.lastSnapshot(engine.instanceId);
+            if (snap && snap.state === "available" && snap.authenticated === false) {
+              return { why: snap.reason ?? "Not signed in.", connect: "Open Settings → AI to sign in or add an API key." };
+            }
+            return null;
+          },
+          search,
+        });
+      },
     });
 
     const internalHandlers: RouteHandler[] = [chiefRoutes, modelRoutes];
@@ -1035,8 +1133,9 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     }
 
     if (path === "/api/internal/agents" && method === "GET") {
+      const excludeSelf = url.searchParams.get("self")?.trim() || "";
       const peers = store.bots
-        .filter((b) => !b.hidden)
+        .filter((b) => !b.hidden && (!excludeSelf || b.id !== excludeSelf))
         .map((b) => ({
           id: b.id,
           name: b.name,
@@ -1044,6 +1143,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
           description: b.description ?? "",
           section: b.section ?? "",
           chiefOfStaff: Boolean(b.chiefOfStaff),
+          model: b.modelSelection.model,
           busy: b.busy,
         }));
       json(res, 200, { self: senderBot.id, bots: peers });
@@ -1052,29 +1152,135 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
 
     if (path === "/api/internal/coordinate-bots" && method === "POST") {
       const body = await readBody(req);
-      const targetBotId = typeof body?.botId === "string" ? body.botId : typeof body?.targetBotId === "string" ? body.targetBotId : "";
-      const taskText = typeof body?.task === "string" ? body.task : typeof body?.brief === "string" ? body.brief : "";
-      const target = store.bot(targetBotId) ?? store.bots.find((b) => b.name.toLowerCase() === targetBotId.toLowerCase());
-      if (!target) {
-        json(res, 404, { error: `Unknown teammate: ${targetBotId}` });
+      const taskText = typeof body?.message === "string"
+        ? body.message.trim()
+        : typeof body?.task === "string"
+          ? body.task.trim()
+          : typeof body?.brief === "string"
+            ? body.brief.trim()
+            : "";
+      const answersId = typeof body?.answers === "string" ? body.answers.trim() : "";
+      if (answersId) {
+        if (!taskText) {
+          json(res, 400, { error: "Enter a reply message to answer this question." });
+          return true;
+        }
+        const ok = coordinator.answerNode(answersId, taskText, { kind: "bot", botId: senderBot.id });
+        if (!ok) {
+          json(res, 404, { error: `Assignment not waiting for an answer: ${answersId}` });
+          return true;
+        }
+        json(res, 200, { ok: true, id: answersId, ids: [answersId], status: "answered", message: "Answer delivered." });
         return true;
       }
-      const targetThreadId = typeof body?.threadId === "string" && body.threadId ? body.threadId : target.threadId;
-      const enqueued = coordinator.enqueue(
-        { botId: senderBot.id, threadId: cap.threadId },
-        cap.generation,
-        undefined,
-        { botId: target.id, threadId: targetThreadId },
-        taskText,
-      );
-      json(res, 200, { ok: true, id: enqueued.node.id, botId: target.id, threadId: targetThreadId, status: enqueued.node.status });
+      const rawIds: string[] = Array.isArray(body?.botIds)
+        ? body.botIds.filter((v: unknown): v is string => typeof v === "string" && v.trim().length > 0).map((v: string) => v.trim())
+        : Array.isArray(body?.bot_ids)
+          ? body.bot_ids.filter((v: unknown): v is string => typeof v === "string" && v.trim().length > 0).map((v: string) => v.trim())
+          : [];
+      if (!rawIds.length) {
+        const single = typeof body?.botId === "string" ? body.botId.trim() : typeof body?.targetBotId === "string" ? body.targetBotId.trim() : "";
+        if (single) rawIds.push(single);
+      }
+      const uniqueIds = [...new Set(rawIds)];
+      if (!uniqueIds.length) {
+        json(res, 400, { error: "Specify at least one teammate in botIds." });
+        return true;
+      }
+      if (!taskText) {
+        json(res, 400, { error: "Specify a message for the teammate." });
+        return true;
+      }
+      const targets: BotRecord[] = [];
+      for (const ref of uniqueIds) {
+        const found = store.bot(ref) ?? store.bots.find((b) => b.name.toLowerCase() === ref.toLowerCase());
+        if (!found) {
+          json(res, 404, { error: `Unknown teammate: ${ref}` });
+          return true;
+        }
+        targets.push(found);
+      }
+      const threadOpt = typeof body?.thread === "string" ? body.thread.trim() : "";
+      const consult = body?.consult === true;
+      const reply = body?.reply === "none" ? "none" : "resume";
+      const rework = body?.rework === true;
+      const doneWhen = typeof body?.doneWhen === "string"
+        ? body.doneWhen.trim() || undefined
+        : typeof body?.done_when === "string"
+          ? body.done_when.trim() || undefined
+          : undefined;
+      const title = typeof body?.title === "string" ? body.title.trim() || undefined : undefined;
+      const parentId = activeCoordinatorNodeByThread.get(cap.threadId) ?? coordinator.runningIn(cap.threadId)[0]?.id;
+      const fanOut = targets.length > 1 ? randomUUID() : undefined;
+      const receipts: Array<{ id: string; botId: string; name: string; threadId: string; status: string; duplicate: boolean }> = [];
+      try {
+        for (const target of targets) {
+          let targetThreadId = typeof body?.threadId === "string" && body.threadId.trim() ? body.threadId.trim() : target.threadId;
+          let threadMode: "standing" | "new" | undefined;
+          if (threadOpt === "new") {
+            const created = store.createTask(target.id, title ?? (taskText.slice(0, 60) || "Task"), false);
+            if (created) {
+              targetThreadId = created.threadId;
+              threadMode = "new";
+            }
+          } else if (threadOpt === "standing") {
+            threadMode = "standing";
+          } else if (threadOpt) {
+            targetThreadId = threadOpt;
+          }
+          const enqueued = coordinator.enqueue(
+            { botId: senderBot.id, threadId: cap.threadId },
+            cap.generation,
+            parentId,
+            { botId: target.id, threadId: targetThreadId },
+            taskText,
+            {
+              mode: consult ? "consult" : "work",
+              reply,
+              rework,
+              ...(threadMode ? { thread: threadMode } : {}),
+              ...(fanOut ? { fanOut } : {}),
+              ...(doneWhen ? { doneWhen } : {}),
+            },
+          );
+          receipts.push({
+            id: enqueued.node.id,
+            botId: target.id,
+            name: target.name,
+            threadId: targetThreadId,
+            status: enqueued.node.status,
+            duplicate: enqueued.duplicate,
+          });
+        }
+      } catch (err) {
+        json(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        return true;
+      }
+      const first = receipts[0]!;
+      json(res, 200, {
+        ok: true,
+        id: first.id,
+        ids: receipts.map((r) => r.id),
+        botId: first.botId,
+        threadId: first.threadId,
+        status: first.status,
+        receipts,
+        message: receipts.length === 1
+          ? `Assigned to ${first.name}.`
+          : `Assigned to ${receipts.map((r) => r.name).join(", ")}.`,
+      });
       return true;
     }
 
     if (path === "/api/internal/assignment-status" && method === "GET") {
       const id = url.searchParams.get("id");
       if (id) {
-        json(res, 200, coordinator.status(id) ?? { error: "not found" });
+        const found = coordinator.status(id);
+        if (!found) {
+          json(res, 404, { error: "not found" });
+        } else {
+          json(res, 200, found);
+        }
       } else {
         json(res, 200, { outstanding: coordinator.outstandingFor(cap.threadId) });
       }
@@ -1098,6 +1304,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     directTurnBots,
     groupSpeakers,
     groupTurnOperations,
+    liveTurn: (threadId: string) => liveTurnByThread.get(threadId),
     threadBusy,
     botForThread,
     runningTurnInstance,

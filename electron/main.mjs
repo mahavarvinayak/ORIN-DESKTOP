@@ -1,5 +1,5 @@
 // Thin single-window ORIN Electron shell: zero Cloud/Truck subsystems.
-import { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, shell, utilityProcess } from "electron";
+import { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, screen, shell, utilityProcess } from "electron";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { releaseSingleInstanceLock, activateExistingWindow } from "./single-instance.mjs";
 import { createSystemTray } from "./system-tray.mjs";
+import { createDesktopUpdater } from "./updater.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -36,6 +37,7 @@ if (!app.requestSingleInstanceLock()) {
 
 let mainWindow = null;
 let tray = null;
+let updater = null;
 let serverProc = null;
 let activePort = EXPLICIT_PORT && Number.isInteger(EXPLICIT_PORT) && EXPLICIT_PORT > 0 ? EXPLICIT_PORT : DEFAULT_PORT;
 let serverUrl = `http://127.0.0.1:${activePort}`;
@@ -118,7 +120,7 @@ function splashSubtitle() {
   try {
     const home = orinHomeDir();
     if (fs.existsSync(onboardingMarkerPath())) return "Opening your workspace...";
-    const hasCrmDb = fs.existsSync(path.join(home, "crm.db"));
+    const hasCrmDb = fs.existsSync(path.join(home, "crm.sqlite"));
     const hasLicense = fs.existsSync(path.join(home, "license.key"));
     if (!hasCrmDb && !hasLicense) return "Preparing ORIN setup...";
   } catch {}
@@ -237,7 +239,7 @@ async function waitForServerHealth(timeoutMs = 25_000) {
 async function shouldOpenOnboarding() {
   try {
     const res = await fetch(`${serverUrl}/api/onboarding/status`, { signal: AbortSignal.timeout(3_000) });
-    if (!res.ok) return false;
+    if (!res.ok) return !fs.existsSync(onboardingMarkerPath());
     const data = await res.json();
     if (data && data.onboardingCompleted) {
       try {
@@ -248,7 +250,7 @@ async function shouldOpenOnboarding() {
     }
     return Boolean(data && data.onboardingCompleted === false);
   } catch {
-    return false;
+    return !fs.existsSync(onboardingMarkerPath());
   }
 }
 
@@ -280,11 +282,16 @@ function emitMaximizedState() {
 }
 
 function createMainWindow() {
+  const workArea = screen.getPrimaryDisplay().workAreaSize;
+  const width = Math.min(1280, workArea.width);
+  const height = Math.min(840, workArea.height);
+  const minWidth = Math.min(920, workArea.width);
+  const minHeight = Math.min(620, workArea.height);
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 840,
-    minWidth: 920,
-    minHeight: 620,
+    width,
+    height,
+    minWidth,
+    minHeight,
     show: false,
     title: "ORIN",
     icon: iconPath,
@@ -474,6 +481,11 @@ function registerIpc() {
       return false;
     }
   });
+  ipcMain.handle("updater:state", () => updater?.getState() ?? { status: "idle", automatic: true, installMode: "restart" });
+  ipcMain.handle("updater:check", () => updater?.check({ background: false }));
+  ipcMain.handle("updater:install", () => updater?.install());
+  ipcMain.handle("updater:seen", () => updater?.seen());
+  ipcMain.handle("updater:set-automatic", (_e, on) => updater?.setAutomatic(Boolean(on)));
   ipcMain.handle("app:relaunch", () => {
     quitting = true;
     stopServer();
@@ -502,6 +514,12 @@ function installMenu() {
               mainWindow.show();
               mainWindow.webContents.send("app:open-settings", "overview");
             }
+          },
+        },
+        {
+          label: "Check for Updates...",
+          click: () => {
+            void updater?.check({ background: false });
           },
         },
         {
@@ -545,6 +563,7 @@ app.on("second-instance", () => {
 
 app.on("before-quit", () => {
   quitting = true;
+  updater?.stop();
   stopServer();
   tray?.destroy();
   releaseSingleInstanceLock(app);
@@ -561,6 +580,14 @@ app.whenReady().then(async () => {
   activePort = await pickServerPort();
   serverUrl = `http://127.0.0.1:${activePort}`;
 
+  updater = createDesktopUpdater({
+    app,
+    getWindow: () => mainWindow,
+    orinHomeDir,
+    stopServer,
+    onQuitting: () => { quitting = true; },
+    log: (msg) => appendLog("main", msg),
+  });
   installMenu();
   registerIpc();
   createMainWindow();
@@ -590,4 +617,7 @@ app.whenReady().then(async () => {
 
   const targetUrl = await resolveUiUrl();
   await mainWindow.loadURL(targetUrl);
+  if (app.isPackaged || process.env.ORIN_UPDATE_URL?.trim()) {
+    updater?.startBackgroundCheck();
+  }
 });

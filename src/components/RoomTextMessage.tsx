@@ -22,7 +22,6 @@ import { MessageBoundary } from "./ChatView";
 import { BOT_BUBBLE_FINISH, SIMPLE_BOT_BUBBLE, SIMPLE_BUBBLE_MAX, SIMPLE_BUBBLE_TEXT, SIMPLE_USER_BUBBLE } from "./chat-bubble";
 import { ReplyBlocks } from "./ReplyBlocks";
 import { CopyButton, MESSAGE_ROW, MessageActions, messageActionClass, ReplyAction } from "./MessageActions";
-import { ReactAction, ReactionChips } from "./Reactions";
 import { replyAndCopy, roomPin, useBotMessageMenu, userMessageMenu } from "./message-menu";
 import { forkMessageItem, ForkLinks } from "./ForkMessage";
 import { RawMarkdownView, RawToggleAction } from "./RawMarkdownToggle";
@@ -49,7 +48,7 @@ interface RoomTextMessageProps {
   emerging: boolean;
   eager: boolean;
   onReply: (message: Message) => void;
-  canReact: boolean;
+  canReact?: boolean;
   phone: boolean;
   /** Drawn again in a new language. */
   locale: string;
@@ -78,7 +77,6 @@ export const RoomTextMessage = memo(function RoomTextMessage({
   emerging,
   eager,
   onReply,
-  canReact,
   phone,
   localVoice,
 }: RoomTextMessageProps) {
@@ -127,7 +125,6 @@ export const RoomTextMessage = memo(function RoomTextMessage({
   const botActions = !user && (
     <MessageActions side="bot" forceOpen={viewRaw} menu={[...botMenu, ...forkAction]} contextItems={replyAndCopy(() => onReply(m), botText)}>
       <ReplyAction onReply={() => onReply(m)} />
-      {canReact && m.from && <ReactAction threadId={threadId} message={m} />}
       {botText && <CopyButton text={botText} className={messageActionClass} />}
       {botText && viewRaw && <RawToggleAction active onToggle={() => setViewRaw(false)} className={messageActionClass} />}
     </MessageActions>
@@ -225,7 +222,6 @@ export const RoomTextMessage = memo(function RoomTextMessage({
           {formatTime(m.at)}
         </span>
       </div>
-      <ReactionChips threadId={threadId} message={m} bots={members} align={user ? "end" : "start"} canReact={canReact} />
       <ForkLinks kind="group" ownerId={groupId} threadId={threadId} messageId={m.id} phone={phone} />
       {!user && m.routedBy && <RoutedByLine routedBy={m.routedBy} />}
       {user && !speaker && m.reach && <div data-message-reach className="mt-1 px-1 text-end text-[11px] text-ink-secondary">{reachWords(m.reach)}</div>}

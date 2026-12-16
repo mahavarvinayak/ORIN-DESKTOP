@@ -168,7 +168,7 @@ export function OnboardingFlow({ initialDraft, storage, onFinish, onNavigate, cl
     shell.current?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
   }, [draft.step]);
 
-  const canExitWithEscape = draft.step !== "license" || draft.outcomes.license === "done";
+  const canExitWithEscape = draft.outcomes.license === "done" && draft.outcomes.installer === "done" && draft.step !== "license" && draft.step !== "installer";
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -201,7 +201,6 @@ export function OnboardingFlow({ initialDraft, storage, onFinish, onNavigate, cl
       {draft.step === "installer" ? (
         <InstallerStep
           onComplete={() => dispatch({ type: "next" })}
-          onContinueInBackground={() => dispatch({ type: "next" })}
         />
       ) : draft.step === "welcome" ? (
         <div className="flex min-h-full w-full items-center justify-center px-4 py-10 sm:px-6 sm:py-16">

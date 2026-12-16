@@ -1,6 +1,6 @@
-// Digests computed from the official GitHub assets on 2026-12-06 (and equal to the release's own published digests), except the versioned Windows vendor build; update pins
-// only through a reviewed native end-to-end run. The Dockerfile keeps the official Linux version.
-export const AGENT_BROWSER_VERSION = "0.45.0";
+// Digests verified against official vercel-labs/agent-browser v0.45.1 GitHub release assets on 2026-12-16
+// (v0.45.1 fixes cold Chrome startup, local port races, and inspect attach). Update pins only after verification.
+export const AGENT_BROWSER_VERSION = "0.45.1";
 
 export interface AgentBrowserReleaseAsset {
   /** `<platform>-<arch>`; Linux adds `-musl` on Alpine-style systems. */
@@ -17,39 +17,31 @@ export interface AgentBrowserReleaseAsset {
 const RELEASES = new Map<string, AgentBrowserReleaseAsset>([
   [
     "darwin-arm64",
-    { target: "darwin-arm64", asset: "agent-browser-darwin-arm64", sha256: "bdd665cddefcc61488e0ffe383d7aee33d47b7a6b5b36dc75ae10d1e827826f7", bytes: 20087232 },
+    { target: "darwin-arm64", asset: "agent-browser-darwin-arm64", sha256: "2d066f18d715ef7e89eb5bd4026cd2a266e9532c9e1dcd07fe018bdf87183fc7", bytes: 22435504 },
   ],
   [
     "darwin-x64",
-    { target: "darwin-x64", asset: "agent-browser-darwin-x64", sha256: "4696167af4c90394c1cd1da78d461f39bd074d3e0d686ac57cf67b29e28b2171", bytes: 22157960 },
+    { target: "darwin-x64", asset: "agent-browser-darwin-x64", sha256: "8bedfd15ffc822f171ea835272d2afb0524489ecbf1204ea4d52d8c8dcf17e7b", bytes: 24859704 },
   ],
   [
     "linux-arm64",
-    { target: "linux-arm64", asset: "agent-browser-linux-arm64", sha256: "dcdab91ae7ce8ee3bd6a189e3e5ce41b8f713e4b07c25cb18506b984960cd224", bytes: 20192928 },
+    { target: "linux-arm64", asset: "agent-browser-linux-arm64", sha256: "dfb777dc8730ed24ddbb9f83226646320072f934c944cc3cd0ef67630eef2055", bytes: 22664632 },
   ],
   [
     "linux-musl-arm64",
-    { target: "linux-musl-arm64", asset: "agent-browser-linux-musl-arm64", sha256: "d219949cf44801cc9146fd346849970d858458eec8f49bcfe53c475f7c392fb3", bytes: 19941768 },
+    { target: "linux-musl-arm64", asset: "agent-browser-linux-musl-arm64", sha256: "e3557e14509dcdb6cbdc18d8c740a1dd95470e185d54ee555aea28c2164d8c5d", bytes: 22382408 },
   ],
   [
     "linux-musl-x64",
-    { target: "linux-musl-x64", asset: "agent-browser-linux-musl-x64", sha256: "2f546d64dcf5faca94b8b98effa78233ffe25de1d7b78c8392ac444e6e9858b3", bytes: 22935512 },
+    { target: "linux-musl-x64", asset: "agent-browser-linux-musl-x64", sha256: "34c35e3092926ac095dc36a1772980463a1d10012d2a93699bc253869b13a55", bytes: 25722712 },
   ],
   [
     "linux-x64",
-    { target: "linux-x64", asset: "agent-browser-linux-x64", sha256: "5eff2baaabb337ec728e4571ccfb228ad1fb6babce529fcaf7a6062fcdec6087", bytes: 23180784 },
+    { target: "linux-x64", asset: "agent-browser-linux-x64", sha256: "02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603", bytes: 26023056 },
   ],
   [
     "win32-x64",
-    {
-      // vercel-labs/agent-browser#1781 (the Windows cold-start fix) was closed unmerged, and no release through 0.45.0 notes it.
-      // Retain the native-verified revision until its replacement is tested.
-      target: "win32-x64", version: "0.36.0-omb.1",
-      asset: "agent-browser-win32-x64-0.36.0-omb.1.exe",
-      // TODO(orin): host this asset in the ORIN repo. Until then the published ORIN release is the only working source.
-      url: "https://github.com/milind-soni/ORIN/releases/download/browser-engine-v0.36.0-omb.1/agent-browser-win32-x64-0.36.0-omb.1.exe",
-      sha256: "33bee834f6a6072ec8688b0914726e0262874d758f69f27e8baf7eaac6b5ed15", bytes: 13806080,
-    },
+    { target: "win32-x64", asset: "agent-browser-win32-x64.exe", sha256: "a90d64f8b010b0fcba570b4835ccbf8e5b6ca3b0ac9bc325ecb03fa96b19fa29", bytes: 25354752 },
   ],
 ]);
 

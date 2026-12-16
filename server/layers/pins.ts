@@ -20,13 +20,22 @@ export const UV_VERSION = "0.13.15";
 
 const RELEASE = `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}`;
 
-const GITHUB_PROXY = "https://ghproxy.net";
+// Official Astral CDN mirror (HEAD 200 verified on 2026-12-16 for uv 0.13.15).
+const ASTRAL_MIRROR_ORIGIN = "https://releases.astral.sh";
+const ASTRAL_RELEASE = `${ASTRAL_MIRROR_ORIGIN}/github/uv/releases/download/${UV_VERSION}`;
 
-// The proxy keeps the release path, so both mirrors serve the same asset and
-// the installer verifies whichever one answers against the pin's digest.
+/** Prepends an optional self-hosted mirror URL (from ORIN_MIRROR_URL) when configured. */
+export function withOptionalMirror(urls: readonly string[], assetSubpath?: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const base = env.ORIN_MIRROR_URL?.trim().replace(/\/+$/, "");
+  if (!base || !assetSubpath) return [...urls];
+  const mirrored = `${base}/${assetSubpath.replace(/^\/+/, "")}`;
+  return urls.includes(mirrored) ? [...urls] : [mirrored, ...urls];
+}
+
+// Official Astral CDN first (fast globally), with GitHub release as fallback.
+// Every download is still strictly verified against the pinned SHA-256 digest and byte size.
 function uvUrls(asset: string): string[] {
-  const url = `${RELEASE}/${asset}`;
-  return [url, `${GITHUB_PROXY}/${url}`];
+  return [`${ASTRAL_RELEASE}/${asset}`, `${RELEASE}/${asset}`];
 }
 
 export const UV_PINS: Readonly<Record<string, UvPin>> = {
@@ -77,7 +86,10 @@ export function resolveUvPin(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
 ): UvPin | null {
-  return UV_PINS[uvTargetKey(platform, arch)] ?? null;
+  const pin = UV_PINS[uvTargetKey(platform, arch)];
+  if (!pin) return null;
+  const asset = pin.urls[0]?.split("/").pop();
+  return { ...pin, urls: withOptionalMirror(pin.urls, asset ? `uv/${pin.version}/${asset}` : undefined) };
 }
 
 export function uvExecutableName(platform: NodeJS.Platform = process.platform): string {
@@ -132,6 +144,32 @@ export function goExecutableName(platform: NodeJS.Platform = process.platform): 
 /** The Go module the maps engine is built from, pinned to an upstream tag. */
 export const MAPS_SCRAPER_MODULE = "github.com/gosom/google-maps-scraper";
 export const MAPS_SCRAPER_VERSION = "v1.30.1";
+
+/** Prebuilt verified release binary for google-maps-scraper, avoiding slow Go compilation. */
+export interface MapsScraperPin {
+  version: string;
+  url: string;
+  sha256: string;
+  size: number;
+}
+
+const MAPS_SCRAPER_REPO = "https://github.com/gosom/google-maps-scraper";
+
+export const MAPS_SCRAPER_PINS: Readonly<Record<string, MapsScraperPin>> = {
+  "win32-x64": {
+    version: MAPS_SCRAPER_VERSION,
+    url: `${MAPS_SCRAPER_REPO}/releases/download/${MAPS_SCRAPER_VERSION}/google_maps_scraper-1.30.1-windows-amd64.exe`,
+    sha256: "6d99f69cb8d38a35cba7addd5b791fd16585d938ffb8f4fe44c1ec79feb3e773",
+    size: 74519552,
+  },
+};
+
+export function resolveMapsScraperPin(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): MapsScraperPin | null {
+  return MAPS_SCRAPER_PINS[`${platform}-${arch}`] ?? null;
+}
 
 /** The pinned Reacher email-verification release for one platform and architecture. */
 export interface ReacherPin {

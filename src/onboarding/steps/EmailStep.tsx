@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Check, ExternalLink, Loader2, Lock, X } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Check, ExternalLink, Loader2, Lock, RefreshCw, X } from "lucide-react";
 import { GmailLogo, OutlookLogo } from "@/components/BrandLogos";
 import { safeHttpUrl } from "@/lib/app-links";
 import { cn } from "@/lib/cn";
@@ -20,6 +20,12 @@ export function emailModeLabel(mode: string | undefined): string {
 }
 
 const UNREACHABLE = "Couldn't reach the server. Check your connection and try again.";
+
+interface OAuthAccount {
+  slug: "gmail" | "outlook";
+  id: string;
+  label: string;
+}
 
 interface MailboxSummary {
   address: string;
@@ -165,6 +171,8 @@ export function EmailStep({ mode, address, onModeChange, onAddressChange, onNext
   const [password, setPassword] = useState("");
   const [touched, setTouched] = useState(false);
   const [mailboxes, setMailboxes] = useState<MailboxSummary[]>([]);
+  const [oauthAccounts, setOauthAccounts] = useState<OAuthAccount[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
   const [mailboxState, setMailboxState] = useState<"loading" | "ready" | "error">("loading");
   const [loadingError, setLoadingError] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
@@ -173,35 +181,69 @@ export function EmailStep({ mode, address, onModeChange, onAddressChange, onNext
   const [authLink, setAuthLink] = useState<string | null>(null);
   const empty = address.trim().length === 0;
 
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const response = await serverFetch("/api/email");
-        const body = await readJson(response);
-        if (cancelled) return;
-        if (!response.ok) {
-          setMailboxState("error");
-          setLoadingError(detailOf(body) ?? `The server answered ${response.status}.`);
-          return;
+  const loadMailboxes = useCallback(async (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    try {
+      const [smtpRes, oauthRes] = await Promise.allSettled([
+        serverFetch("/api/email"),
+        serverFetch("/api/connectors/connected"),
+      ]);
+      if (oauthRes.status === "fulfilled" && oauthRes.value.ok) {
+        const oBody = await readJson(oauthRes.value);
+        if (isRecord(oBody) && isRecord(oBody.services)) {
+          const parsed: OAuthAccount[] = [];
+          for (const slug of ["gmail", "outlook"] as const) {
+            const svc = oBody.services[slug];
+            if (isRecord(svc) && Array.isArray(svc.accounts)) {
+              for (const acc of svc.accounts) {
+                if (isRecord(acc) && typeof acc.id === "string" && acc.id) {
+                  parsed.push({
+                    slug,
+                    id: acc.id,
+                    label: typeof acc.alias === "string" && acc.alias.trim()
+                      ? acc.alias.trim()
+                      : slug === "gmail" ? "Gmail account" : "Outlook account",
+                  });
+                }
+              }
+            }
+          }
+          setOauthAccounts(parsed);
         }
-        const list = accountListOf(body);
-        if (!list) {
-          setMailboxState("error");
-          setLoadingError("The server's answer didn't make sense.");
-          return;
-        }
-        setMailboxes(list.accounts);
-        setUnavailable(list.state === "unavailable" ? list.reason ?? "Email isn't available on this server." : null);
-        setMailboxState("ready");
-      } catch {
-        if (cancelled) return;
+      }
+      if (smtpRes.status !== "fulfilled") {
         setMailboxState("error");
         setLoadingError(UNREACHABLE);
+        return;
       }
-    })();
-    return () => { cancelled = true; };
+      const response = smtpRes.value;
+      const body = await readJson(response);
+      if (!response.ok) {
+        setMailboxState("error");
+        setLoadingError(detailOf(body) ?? `The server answered ${response.status}.`);
+        return;
+      }
+      const list = accountListOf(body);
+      if (!list) {
+        setMailboxState("error");
+        setLoadingError("The server's answer didn't make sense.");
+        return;
+      }
+      setMailboxes(list.accounts);
+      setUnavailable(list.state === "unavailable" ? list.reason ?? "Email isn't available on this server." : null);
+      setLoadingError(null);
+      setMailboxState("ready");
+    } catch {
+      setMailboxState("error");
+      setLoadingError(UNREACHABLE);
+    } finally {
+      if (isRefresh) setRefreshing(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadMailboxes(false);
+  }, [loadMailboxes]);
 
   const connectOAuth = async (provider: "gmail" | "outlook") => {
     setNotice(null);
@@ -217,7 +259,9 @@ export function EmailStep({ mode, address, onModeChange, onAddressChange, onNext
       if (!response.ok) {
         setNotice({
           kind: "error",
-          text: detailOf(body) ?? `Could not start ${provider === "gmail" ? "Gmail" : "Outlook"} OAuth (${response.status}).`,
+          text: response.status === 403
+            ? "One-click Gmail and Outlook sign-in requires an active ORIN license. Activate your license first, or use SMTP / IMAP."
+            : detailOf(body) ?? `Could not start ${provider === "gmail" ? "Gmail" : "Outlook"} OAuth (${response.status}).`,
         });
         return;
       }
@@ -230,7 +274,7 @@ export function EmailStep({ mode, address, onModeChange, onAddressChange, onNext
       setNotice({
         kind: "ok",
         text: opened
-          ? `Opened ${provider === "gmail" ? "Google" : "Microsoft"} sign-in in your browser. Finish signing in, then click Continue.`
+          ? `Opened ${provider === "gmail" ? "Google" : "Microsoft"} sign-in in your browser. Finish signing in, then click Refresh below.`
           : "Open the sign-in link below to finish connecting.",
       });
       if (!opened) setAuthLink(url);
@@ -293,7 +337,7 @@ export function EmailStep({ mode, address, onModeChange, onAddressChange, onNext
     }
   };
 
-  const hasConnected = mailboxes.length > 0 || notice?.kind === "ok";
+  const hasConnected = mailboxes.length > 0 || oauthAccounts.length > 0 || notice?.kind === "ok";
 
   return (
     <section aria-labelledby="orin-step-email-title" aria-busy={busy !== null || mailboxState === "loading"} data-email-mode={mode}>
@@ -421,12 +465,36 @@ export function EmailStep({ mode, address, onModeChange, onAddressChange, onNext
       )}
 
       <div className="mt-5 rounded-xl border border-hairline p-4" data-email-mailboxes={mailboxState}>
-        <p className="text-[13px] font-medium text-ink">Connected mailboxes</p>
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[13px] font-medium text-ink">Connected mailboxes</p>
+          <button
+            type="button"
+            disabled={refreshing || mailboxState === "loading"}
+            onClick={() => void loadMailboxes(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-hairline bg-panel px-2 py-1 text-[11.5px] font-medium text-ink-secondary hover:text-ink disabled:opacity-45"
+          >
+            <RefreshCw size={11} className={cn(refreshing && "animate-spin")} aria-hidden="true" />
+            Refresh
+          </button>
+        </div>
         {mailboxState === "loading" ? <p role="status" aria-live="polite" className="mt-1.5 text-[12px] leading-4 text-ink-secondary">Checking…</p> : null}
         {mailboxState === "error" && loadingError ? <p role="alert" className="mt-1.5 text-[12px] leading-4 text-danger">{loadingError}</p> : null}
         {unavailable ? <p role="alert" className="mt-1.5 text-[12px] leading-4 text-danger">{unavailable}</p> : null}
-        {mailboxState === "ready" && !unavailable && mailboxes.length === 0 ? (
+        {mailboxState === "ready" && !unavailable && mailboxes.length === 0 && oauthAccounts.length === 0 ? (
           <p className="mt-1.5 text-[12px] leading-4 text-ink-secondary">No mailbox connected yet.</p>
+        ) : null}
+        {oauthAccounts.length > 0 ? (
+          <ul className="mt-2 flex flex-col gap-1.5">
+            {oauthAccounts.map((acc) => (
+              <li key={`${acc.slug}:${acc.id}`} data-oauth-account={acc.slug} className="flex items-center gap-2 text-[13px] text-ink">
+                <Check className="size-3.5 shrink-0 text-success" strokeWidth={2.5} aria-hidden="true" />
+                <span className="truncate font-medium">{acc.label}</span>
+                <span className="rounded-full bg-panel px-2 py-0.5 text-[11px] text-ink-secondary">
+                  {acc.slug === "gmail" ? "Gmail OAuth" : "Outlook OAuth"}
+                </span>
+              </li>
+            ))}
+          </ul>
         ) : null}
         {mailboxes.length ? (
           <ul className="mt-2 flex flex-col gap-2">

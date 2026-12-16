@@ -7,6 +7,7 @@ import { t } from "@/lib/i18n";
 import { Switch } from "../SettingsPrimitives";
 import { KEY_FIELD } from "./KeyRow";
 import { cleanKey, looksLikeKey } from "./key-save";
+import { normalizeOpenAiCompatBaseUrl } from "../../../shared/ai-provider-presets";
 
 /** Security: write-only; the server returns names, never keys, and hands the keys to OpenCode alone. */
 export function OpenCodeProviderKeys() {
@@ -156,7 +157,9 @@ export function OpenAiCompatUrl() {
     savingRef.current = true;
     setSaving(true);
     setError(null);
-    api("/api/config", { method: "PUT", body: JSON.stringify({ openaiCompat: { url: value.trim() } }) })
+    const normalized = normalizeOpenAiCompatBaseUrl(value);
+    setValue(normalized);
+    api("/api/config", { method: "PUT", body: JSON.stringify({ openaiCompat: { url: normalized } }) })
       .then((status: ConfigStatus) => dispatch({ type: "configStatus", config: status }))
       .catch((e) => setError(e.message))
       .finally(() => { savingRef.current = false; setSaving(false); });

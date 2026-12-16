@@ -88,6 +88,27 @@ ipcRenderer.on("window:maximized-changed", (_event, maximized) => {
   for (const listener of maximizedListeners) listener(value);
 });
 
+let lastUpdaterState = null;
+const updaterListeners = new Set();
+ipcRenderer.on("updater:state", (_event, next) => {
+  if (!next || typeof next !== "object") return;
+  lastUpdaterState = next;
+  for (const listener of updaterListeners) listener(next);
+});
+
+function subscribeUpdater(cb) {
+  if (typeof cb !== "function") return () => {};
+  updaterListeners.add(cb);
+  if (lastUpdaterState) cb(lastUpdaterState);
+  else void ipcRenderer.invoke("updater:state").then((state) => {
+    if (state && typeof state === "object") {
+      lastUpdaterState = state;
+      if (updaterListeners.has(cb)) cb(state);
+    }
+  }).catch(() => {});
+  return () => updaterListeners.delete(cb);
+}
+
 const bridge = {
   desktop: true,
   platform: process.platform,
@@ -136,6 +157,13 @@ const bridge = {
   },
   license: {
     activate: (key) => ipcRenderer.invoke("license:activate", key),
+  },
+  updater: {
+    check: () => ipcRenderer.invoke("updater:check"),
+    install: () => ipcRenderer.invoke("updater:install"),
+    seen: () => ipcRenderer.invoke("updater:seen"),
+    setAutomatic: (on) => ipcRenderer.invoke("updater:set-automatic", Boolean(on)),
+    onState: subscribeUpdater,
   },
   onOpenSettings: subscribeOpenSettings,
   onOpenAppSettings: subscribeOpenSettings,

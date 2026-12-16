@@ -2,9 +2,39 @@
 import { existsSync } from "node:fs";
 import { join, sep } from "node:path";
 
-export const LATEST_RELEASE_URL = "https://api.github.com/repos/milind-soni/ORIN/releases/latest";
-/** Written by .github/workflows/promote-stable.yml: the released version our own Clouds have run for 48 hours. */
-export const STABLE_CHANNEL_URL = "https://raw.githubusercontent.com/milind-soni/ORIN/channels/stable.json";
+/** Configured via ORIN_UPDATE_URL when an update host (e.g. Cloudflare R2) is published. */
+export const LATEST_RELEASE_URL = "";
+export const STABLE_CHANNEL_URL = "";
+
+/** Reads and normalizes ORIN_UPDATE_URL (Cloudflare R2 generic feed); empty string when unset. */
+export function resolveUpdateFeedUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.ORIN_UPDATE_URL?.trim() ?? "";
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    if (parsed.username || parsed.password) return "";
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return "";
+  }
+}
+
+/** Parses electron-builder generic latest.yml metadata (version + optional file path). */
+export function parseLatestYml(text: string): { version: string; path?: string; releaseDate?: string } | null {
+  const versionMatch = /^version:\s*["']?([^"'\r\n#]+)["']?/m.exec(text);
+  const version = versionMatch?.[1]?.trim();
+  if (!version || !/^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) return null;
+  const pathMatch = /^path:\s*["']?([^"'\r\n#]+)["']?/m.exec(text);
+  const dateMatch = /^releaseDate:\s*["']?([^"'\r\n#]+)["']?/m.exec(text);
+  const filePath = pathMatch?.[1]?.trim();
+  const releaseDate = dateMatch?.[1]?.trim();
+  return {
+    version: version.replace(/^v/, ""),
+    ...(filePath ? { path: filePath } : {}),
+    ...(releaseDate ? { releaseDate } : {}),
+  };
+}
 const CACHE_MS = 60 * 60_000;
 /** A press of Check for updates looks again unless the last lookup is younger than this. Any session may press it, and
  * GitHub allows a server 60 lookups an hour without a token: presses keep to 12 of them. */
@@ -115,9 +145,11 @@ export function createUpdateChecker(options: {
   current: string;
   install: InstallKind;
   channel?: UpdateChannel;
+  feedUrl?: string;
   fetch?: typeof fetch;
   now?: () => number;
 }) {
+  const feedUrl = options.feedUrl !== undefined ? options.feedUrl.replace(/\/+$/, "") : resolveUpdateFeedUrl();
   const fetchJson = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
   const channel = options.channel ?? "stable";
@@ -148,6 +180,20 @@ export function createUpdateChecker(options: {
     return { version: record.version, ...(typeof record.releaseUrl === "string" ? { releaseUrl: record.releaseUrl } : {}) };
   }
 
+  async function fromGenericFeed(): Promise<Found> {
+    const response = await fetchJson(`${feedUrl}/latest.yml`, {
+      headers: { accept: "text/yaml, text/plain, */*", "user-agent": "orin-update-check" },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok) throw new Error(`The update feed answered ${response.status}`);
+    const parsed = parseLatestYml(await response.text());
+    if (!parsed) throw new Error("The update feed named no valid version");
+    return {
+      version: parsed.version,
+      ...(parsed.path ? { releaseUrl: `${feedUrl}/${encodeURIComponent(parsed.path)}` } : {}),
+    };
+  }
+
   async function newest(): Promise<Found> {
     const response = await ask(LATEST_RELEASE_URL);
     if (!response.ok) throw new Error(`GitHub answered ${response.status}`);
@@ -158,13 +204,13 @@ export function createUpdateChecker(options: {
 
   /** `fresh`: someone pressed Check for updates, so an answer from up to an hour ago is not good enough. */
   return async function check({ fresh = false }: { fresh?: boolean } = {}): Promise<UpdateCheck> {
-    if (options.install === "desktop" || options.install === "managed") return base();
+    if (options.install === "desktop" || options.install === "managed" || (!feedUrl && !STABLE_CHANNEL_URL && !LATEST_RELEASE_URL)) return base();
     if (cached && now() - cached.at < (fresh ? FRESH_MS : CACHE_MS)) return cached.result;
     if (fresh && failed && now() - failed.at < FRESH_MS) throw failed.error;
     inflight ??= (async () => {
       try {
-        const promoted = channel === "stable" ? await stable() : null;
-        const found = promoted ?? await newest();
+        const promoted = !feedUrl && channel === "stable" ? await stable() : null;
+        const found = feedUrl ? await fromGenericFeed() : (promoted ?? await newest());
         const result: UpdateCheck = {
           ...base(),
           channel: promoted ? "stable" : "newest",

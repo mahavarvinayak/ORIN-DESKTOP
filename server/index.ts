@@ -1,11 +1,14 @@
 // ORIN Local Automation & Agent Harness Server
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { isHiddenDisabledDriver } from "../shared/ai-provider-presets.ts";
 import { APPROVAL_MODES, approvalModeFor, modelSwitchNeedsAsk } from "../shared/approval-mode.ts";
 import type { WireBot, WireGroup, WireTask } from "../shared/wire.ts";
 import { ATTACHMENTS_DIR } from "./attachments.ts";
+import { ADDED_ENDPOINT_PREFIX } from "./openai-compat-endpoints.ts";
 import { VisibleSet } from "./bot-visibility.ts";
 import { createCacheKeepWarm } from "./cache-keepwarm.ts";
 import { CommandAllowlistStore } from "./command-allowlist.ts";
@@ -69,8 +72,9 @@ import { createInstanceRoutes } from "./routes/instances.ts";
 import { createLayerRoutes } from "./routes/layers.ts";
 import { engineProvisioningAllowed, engineProvisioningRoutes, licenseRoutes } from "./routes/license.ts";
 import { createMcpServerRoutes } from "./routes/mcp-servers.ts";
+import { createNotificationRoutes } from "./routes/notifications.ts";
 import { onboardingRoutes } from "./routes/onboarding.ts";
-import { orinDesktopCompatRoutes } from "./routes/orin-desktop-compat.ts";
+import { createOrinDesktopCompatRoutes } from "./routes/orin-desktop-compat.ts";
 import { ownMcpHttpRoutes } from "./routes/own-mcp-http.ts";
 import { createStatusRoutes } from "./routes/status.ts";
 import { dispatchRoutes, type RouteHandler } from "./routes/table.ts";
@@ -104,7 +108,14 @@ process.on("exit", releaseDataDirLease);
 const resolvedHardwareId = await hardwareId(orinHome());
 const ENVIRONMENT_ID = process.env.ORIN_ENV_ID || `orin-${resolvedHardwareId.slice(0, 12)}`;
 
-let cfg: AppConfig = loadConfig();
+const cfg: AppConfig = loadConfig();
+function reloadCfg(): void {
+  const next = loadConfig();
+  for (const key of Object.keys(cfg)) {
+    if (!(key in next)) delete (cfg as unknown as Record<string, unknown>)[key];
+  }
+  Object.assign(cfg, next);
+}
 const registry = new ProviderRegistry(BUILT_IN_DRIVERS, {
   statusFile: join(DATA_DIR, "engine-status.json"),
   log: (line) => console.log(`[registry] ${line}`),
@@ -118,21 +129,70 @@ const threadStarters = new ThreadStarters(DATA_DIR);
 const upgrades = createUpgrades();
 const sseClients = new Set<EventWriter>();
 
+const STREAM_ID = randomUUID().slice(0, 12);
+const STREAM_HISTORY_LIMIT = 2_000;
+interface BufferedFrame {
+  seq: number;
+  id: string;
+  kind: string;
+  frame: string;
+}
+let streamSeq = 0;
+const streamHistory: BufferedFrame[] = [];
+const EPHEMERAL_FRAME_KINDS = new Set(["screen", "ping", "hello"]);
+const streamCursor = (): string => `${STREAM_ID}:${streamSeq}`;
+
+function isEphemeralPayload(kind: string, payload: Record<string, unknown>): boolean {
+  if (EPHEMERAL_FRAME_KINDS.has(kind)) return true;
+  if (kind === "runtime") {
+    const ev = payload.event as { type?: unknown } | undefined;
+    if (ev?.type === "item.output" || ev?.type === "turn.progress") return true;
+  }
+  return false;
+}
+
 function broadcast(payload: Record<string, unknown>, _options?: { adminOnly?: boolean }): void {
   const frame = JSON.stringify(payload);
   const kind = typeof payload.kind === "string" ? payload.kind : "event";
+  let id: string | undefined;
+  if (!isEphemeralPayload(kind, payload)) {
+    streamSeq += 1;
+    id = `${STREAM_ID}:${streamSeq}`;
+    streamHistory.push({ seq: streamSeq, id, kind, frame });
+    if (streamHistory.length > STREAM_HISTORY_LIMIT) {
+      streamHistory.splice(0, streamHistory.length - STREAM_HISTORY_LIMIT);
+    }
+  }
   for (const client of [...sseClients]) {
-    if (!client.send(kind, frame)) sseClients.delete(client);
+    if (!client.send(kind, frame, id)) sseClients.delete(client);
   }
 }
 
 const defaultSelection = (): ModelSelection => {
-  // Never pre-select unauthenticated Grok/xAI; only pick a user-configured custom/API instance if present
-  const ready = registry.instances().find(
-    (i) => i.enabled !== false && i.driverKind === "openaiCompat" && Boolean(i.models?.default),
+  const saved = cfg.defaultModelSelection;
+  if (saved?.instanceId && saved.model) {
+    const inst = registry.get(saved.instanceId);
+    if (inst && inst.enabled !== false && !isHiddenDisabledDriver(inst.driverKind)) {
+      return saved;
+    }
+  }
+  const eligible = registry.instances().filter(
+    (i) => i.enabled !== false && !isHiddenDisabledDriver(i.driverKind) && Boolean(i.models?.default),
   );
-  return ready
-    ? { instanceId: ready.instanceId, model: ready.models.default }
+  const isReady = (i: (typeof eligible)[number]) => {
+    const snap = registry.lastSnapshot(i.instanceId);
+    return snap?.state === "available" && snap.authenticated !== false;
+  };
+  const isAddedCompat = (i: (typeof eligible)[number]) =>
+    i.driverKind === "openai-compat" && i.instanceId.startsWith(ADDED_ENDPOINT_PREFIX);
+  // Never pre-select unconfigured built-in openaiCompat whose DEFAULT_MODELS has no key
+  const chosen =
+    eligible.find((i) => isAddedCompat(i) && isReady(i)) ??
+    eligible.find((i) => i.driverKind === "openai-compat" && isReady(i)) ??
+    eligible.find((i) => isReady(i)) ??
+    eligible.find((i) => isAddedCompat(i));
+  return chosen
+    ? { instanceId: chosen.instanceId, model: chosen.models.default }
     : { instanceId: "", model: "" };
 };
 
@@ -190,7 +250,7 @@ const turnEngine = createOrinTurnEngine({
   configStatus,
   persistMcpServers(next) {
     saveConfig({ mcpServers: next as AppConfig["mcpServers"] });
-    cfg = loadConfig();
+    reloadCfg();
     broadcast({ kind: "config", ...configStatus() });
   },
   mcpConfigBusy,
@@ -213,6 +273,48 @@ const wireBot = (bot: BotRecord): WireBot => ({
 const publicGroupState = (group: GroupRecord): WireGroup => ({
   ...(group as unknown as WireGroup),
   working: turnEngine.groupIsWorking(group),
+});
+
+store.onChange((change) => {
+  switch (change.type) {
+    case "sections":
+      broadcast({ kind: "sections", sections: store.sections });
+      break;
+    case "message":
+      broadcast({ kind: "message", threadId: change.threadId, message: change.message });
+      break;
+    case "message.patch":
+      broadcast({ kind: "message.patch", threadId: change.threadId, message: change.message });
+      break;
+    case "thread":
+      broadcast({ kind: "thread", threadId: change.threadId, activeLeafId: change.activeLeafId });
+      break;
+    case "thread.deleted":
+      if (change.botId) broadcast({ kind: "thread.deleted", botId: change.botId, threadIds: [change.threadId] });
+      break;
+    case "bot": {
+      const bot = store.bot(change.botId);
+      if (bot) broadcast({ kind: "bot", bot: wireBot(bot) });
+      break;
+    }
+    case "bot.deleted":
+      broadcast({ kind: "bot.deleted", botId: change.botId });
+      break;
+    case "bots.order":
+      broadcast({ kind: "bots.order", botIds: store.bots.map((b) => b.id) });
+      break;
+    case "groups.order":
+      broadcast({ kind: "groups.order", groupIds: store.groups.map((g) => g.id) });
+      break;
+    case "group": {
+      const group = store.group(change.groupId);
+      if (group) broadcast({ kind: "group", group: publicGroupState(group) });
+      break;
+    }
+    case "group.deleted":
+      broadcast({ kind: "group.deleted", groupId: change.groupId });
+      break;
+  }
 });
 
 function checkedModelSelection(raw: unknown): { ok: true; selection: ModelSelection } | { ok: false; status: number; error: string } {
@@ -328,7 +430,7 @@ const ROUTES: RouteHandler[] = [
     engines: (config) => engineLaunches(instanceConfigs(config)),
     allowed: (auth) => auth.kind === "loopback",
     changed: () => {
-      cfg = loadConfig();
+      reloadCfg();
       broadcast({ kind: "config", ...configStatus() });
     },
   }),
@@ -383,7 +485,7 @@ const ROUTES: RouteHandler[] = [
     resyncOpenCodeProviderKeys: () => {},
     revokeEngineCapabilities: () => {},
     reloadProviders: async () => {
-      cfg = loadConfig();
+      reloadCfg();
       await registry.load(instanceConfigs(cfg));
       bus.attach(registry.instances());
     },
@@ -399,11 +501,14 @@ const ROUTES: RouteHandler[] = [
     hostedModels: false,
     providerConfigBusy,
     providerInstancesChanging,
-    describeInstances: async () => registry.describe(),
-    persistProviderInstance: async () => {
-      cfg = loadConfig();
+    describeInstances: async () =>
+      (await registry.describe()).filter((i) => !isHiddenDisabledDriver(i.driverKind)),
+    persistProviderInstance: async (_instanceId, instances) => {
+      saveConfig({ instances }, { replaceInstances: true });
+      reloadCfg();
       await registry.load(instanceConfigs(cfg));
       bus.attach(registry.instances());
+      broadcast({ kind: "config", ...configStatus() });
     },
     configStatus,
     broadcast,
@@ -556,7 +661,6 @@ const ROUTES: RouteHandler[] = [
     deleteBotWithLifecycle: async (botId) => {
       await turnEngine.interruptAllDirectThreads(botId);
       store.deleteBot(botId);
-      broadcast({ kind: "bot.deleted", botId });
       return { status: 200, body: { ok: true } };
     },
     deleteRefusal: () => null,
@@ -593,7 +697,7 @@ const ROUTES: RouteHandler[] = [
     registry,
     routines: () => routines,
     handoffs: { current: () => null, steered: () => {} } as never,
-    liveTurn: () => undefined,
+    liveTurn: turnEngine.liveTurn,
     phoneSecretSubmissions,
     directTurnDispatchClaims: turnEngine.directTurnDispatchClaims,
     groupSpeakers: turnEngine.groupSpeakers,
@@ -678,7 +782,7 @@ const ROUTES: RouteHandler[] = [
     aboutMe: () => cfg.profile?.aboutMe ?? "",
     saveAboutMe: (text: string) => {
       saveConfig({ profile: { ...cfg.profile, aboutMe: text } });
-      cfg = loadConfig();
+      reloadCfg();
     },
   } as never),
   createThreadRoutes({
@@ -712,6 +816,7 @@ const ROUTES: RouteHandler[] = [
     messageFileRootsForThread: (senderId) => [workspaceDir(senderId), ATTACHMENTS_DIR],
     viewerFor: () => ({ kind: "all", email: cfg.profile?.email }),
     visibleTo: allVisible,
+    streamCursor,
     uploads: { note: () => {}, owns: () => true },
     attachmentInUse: () => false,
   }),
@@ -743,7 +848,7 @@ const ROUTES: RouteHandler[] = [
     titleRegenerations: new Set(),
     automaticTitles,
     directTurnGenerationByThread: new Map(),
-    actorKey: (auth: RequestAuth & { kind: "session" }) => auth.session.id,
+    actorKey: (auth: RequestAuth) => (auth.kind === "session" ? auth.session.id : "owner"),
     cloudOwnerSession: () => false,
     cloudThreadRefusal: () => null,
     sharedWorkspaceFullAccessEnabled: () => false,
@@ -780,7 +885,8 @@ const ROUTES: RouteHandler[] = [
     mayChangeModel: () => true,
     reply: (id) => wireBot(store.bot(id)!),
   }),
-  orinDesktopCompatRoutes,
+  createNotificationRoutes(),
+  createOrinDesktopCompatRoutes({ store, cfg, defaultSelection }),
 ];
 
 const eventFeed = createEventFeed(upgrades, 25_000, (id) => sessions.isLive(id));
@@ -830,15 +936,48 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
     }
 
     if (path === "/api/events") {
+      const headerSince = Array.isArray(req.headers["last-event-id"])
+        ? req.headers["last-event-id"][0]
+        : req.headers["last-event-id"];
+      const since = (url.searchParams.get("since") ?? headerSince ?? "").trim();
+      let activeWriter: EventWriter | null = null;
       eventFeed(
         req,
         res,
         auth,
         (writer) => {
+          activeWriter = writer;
           sseClients.add(writer);
-          writer.send("hello", JSON.stringify({ kind: "hello", app: "orin", environmentId: ENVIRONMENT_ID }));
+          const cursor = streamCursor();
+          let replay: BufferedFrame[] | null = null;
+          if (since.startsWith(`${STREAM_ID}:`)) {
+            const parsed = Number(since.slice(STREAM_ID.length + 1));
+            const oldestSeq = streamHistory.length > 0 ? streamHistory[0]!.seq : streamSeq + 1;
+            if (Number.isInteger(parsed) && parsed >= oldestSeq - 1 && parsed <= streamSeq) {
+              replay = parsed === streamSeq ? [] : streamHistory.filter((entry) => entry.seq > parsed);
+            }
+          }
+          const resumed = replay !== null;
+          const hello = JSON.stringify({ kind: "hello", cursor, resumed, app: "orin", environmentId: ENVIRONMENT_ID });
+          if (!writer.send("hello", hello)) {
+            sseClients.delete(writer);
+            return;
+          }
+          if (replay) {
+            for (const entry of replay) {
+              if (!writer.send(entry.kind, entry.frame, entry.id)) {
+                sseClients.delete(writer);
+                return;
+              }
+            }
+          }
         },
-        () => {},
+        () => {
+          if (activeWriter) {
+            sseClients.delete(activeWriter);
+            activeWriter = null;
+          }
+        },
       );
       return;
     }

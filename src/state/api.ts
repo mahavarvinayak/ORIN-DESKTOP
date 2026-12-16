@@ -5,6 +5,7 @@ import { lacksAdminScope } from "../lib/admin-scope";
 import { isBotLimitRefusal, isBotPausedRefusal, showBotLimit } from "../lib/bot-limit";
 import { noteRefusedRequest } from "../lib/session-ended";
 import { forgetSharedSession } from "../lib/session-reuse";
+import { plainErrorLine } from "../lib/plain-error";
 import { serverErrorText } from "../lib/server-error";
 import { serverFetch } from "../lib/relay-server";
 
@@ -55,7 +56,9 @@ export async function api<T = any>(path: string, init?: ApiInit): Promise<T> {
   if (!res.ok) {
     const error = body?.error;
     const message = typeof error === "string" ? error : typeof error?.message === "string" ? error.message : `${res.status} ${res.statusText}`;
-    const refused = new ApiError(serverErrorText(body, message), res.status, body);
+    const resolved = serverErrorText(body, message);
+    const friendly = /^no (?:internal )?route:/i.test(resolved) ? (plainErrorLine(resolved) ?? "That feature isn't available in this version of ORIN.") : resolved;
+    const refused = new ApiError(friendly, res.status, body);
     if (res.status === 401 || (res.status === 403 && !lacksAdminScope(refused))) noteRefusedRequest();
     if (res.status === 409 && isBotLimitRefusal(refused)) showBotLimit();
     if (res.status === 409 && isBotPausedRefusal(refused)) showBotLimit("paused");

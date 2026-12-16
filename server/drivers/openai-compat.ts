@@ -6,6 +6,7 @@ import { titleCaseModelId, type ModelCatalog, type ProviderDriver } from "../con
 import { onWorkspaceServer, operatorEnvKey } from "../credential-env.ts";
 import { isLoopback } from "../provider-key-check.ts";
 import { isGlmOrigin } from "../../shared/glm-provider.ts";
+import { normalizeOpenAiCompatBaseUrl } from "../../shared/ai-provider-presets.ts";
 import { lmStudioV1Catalog } from "./local-inject.ts";
 import { isContextName, isOllama, pickedName, serveWithWindow } from "./ollama-context.ts";
 import { isOllamaServer, OLLAMA_PLACEHOLDER_KEY, ollamaOrigin, ollamaUnavailable, onOllamaPort, probeOllama, thinkingEffort, type OllamaModel, type OllamaStatus } from "./ollama.ts";
@@ -200,8 +201,7 @@ function decodeConfig(raw: unknown): OpenAICompatConfig {
     ...(isReplyWait(config.replyWaitMinutes) ? { replyWaitMinutes: config.replyWaitMinutes } : {}),
     ...(config.local === true ? { local: true } : {}),
     ...(config.customHeaders !== undefined ? { customHeaders: decodeCustomHeaders(config.customHeaders) } : {}),
-    url: (typeof config.url === "string" && config.url ? config.url : envUrl || "https://openrouter.ai/api/v1")
-      .replace(/\/+$/, ""),
+    url: normalizeOpenAiCompatBaseUrl(typeof config.url === "string" && config.url ? config.url : envUrl || "https://openrouter.ai/api/v1"),
     apiKeyEnv: typeof config.apiKeyEnv === "string" && config.apiKeyEnv
       ? config.apiKeyEnv
       : DEFAULT_KEY_ENV,
@@ -349,17 +349,24 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
             // Native LM Studio catalog unavailable; try OpenAI-compatible /models below.
           }
         }
+        let modelHost = "";
+        try { modelHost = new URL(config.url).hostname.toLowerCase(); } catch { modelHost = ""; }
+        const modelHeaders: Record<string, string> = { authorization: `Bearer ${apiKey}` };
+        if (modelHost === "api.anthropic.com") {
+          modelHeaders["x-api-key"] = apiKey;
+          modelHeaders["anthropic-version"] = "2023-06-01";
+        }
         const response = await fetch(`${config.url}/models`, {
-          headers: { authorization: `Bearer ${apiKey}` },
+          headers: modelHeaders,
           signal: AbortSignal.timeout(8_000),
         });
         if (!response.ok) return;
-        type Row = OpenRouterModelRow & Record<string, unknown> & { name?: unknown; created?: unknown; owned_by?: unknown };
+        type Row = OpenRouterModelRow & Record<string, unknown> & { name?: unknown; display_name?: unknown; created?: unknown; owned_by?: unknown };
         const json = await response.json() as { data?: Row[] } | Row[];
         let rows = Array.isArray(json) ? json : Array.isArray(json.data) ? json.data : [];
         rememberReasoning(reasoningMetadata, rows, (id) => gemini ? geminiChatModelId(id) : id);
         // OpenAI lists its catalog unordered and mixed with non-chat models.
-        if (config.catalog === "openai") {
+        if (config.catalog === "openai" || modelHost === "api.openai.com") {
           rows = rows
             .filter((row) => typeof row.id === "string" && isOpenAIChatModel(row.id))
             .sort((a, b) => (typeof b.created === "number" ? b.created : 0) - (typeof a.created === "number" ? a.created : 0));
@@ -371,7 +378,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
           const id = gemini ? geminiChatModelId(rawId) ?? "" : rawId;
           if (!id || seen.has(id) || isContextName(id)) continue;
           seen.add(id);
-          const label = typeof row.name === "string" && row.name.trim() ? row.name : id;
+          const label = typeof row.display_name === "string" && row.display_name.trim() ? row.display_name : typeof row.name === "string" && row.name.trim() ? row.name : id;
           const contextWindow = advertisedContextWindow(row);
           options.push({
             id,
