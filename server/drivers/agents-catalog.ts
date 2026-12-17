@@ -946,5 +946,8 @@ function catalogTools(profile: CatalogProfile) {
       const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties).filter(([key]) => !CHIEF_TARGET_FIELDS.has(key)));
       return { ...tool, description: tool.description.replace(CHIEF_PROFILE_TARGET, ""), inputSchema: { ...tool.inputSchema, properties } };
     });
-  return [...ROLE_TOOLS, ...CRM_TOOL_DEFINITIONS];
+  const all = [...ROLE_TOOLS, ...CRM_TOOL_DEFINITIONS];
+  if (profile.allowedTools === undefined) return all;
+  const allowed = new Set(profile.allowedTools);
+  return all.filter((tool) => allowed.has(tool.name));
 }

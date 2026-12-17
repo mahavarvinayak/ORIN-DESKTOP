@@ -49,6 +49,8 @@ export interface CatalogProfile {
   appHosting?: boolean;
   /** The tool groups this bot's person turned off: none of their tools is mounted. */
   toolsOff?: readonly ToolGroup[];
+  /** Optional explicit allowlist of tool names backed by this harness; absent means unrestricted. */
+  allowedTools?: readonly string[];
 }
 
 /** Everything is off unless the harness says "1". */
@@ -77,5 +79,8 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     meetings: env.ORIN_MEETINGS === "1",
     appHosting: env.ORIN_APP_HOSTING === "1",
     toolsOff: toolsOffFromEnv(env.ORIN_TOOLS_OFF),
+    ...(env.ORIN_ALLOWED_AGENT_TOOLS !== undefined
+      ? { allowedTools: env.ORIN_ALLOWED_AGENT_TOOLS.split(",").map((item) => item.trim()).filter(Boolean) }
+      : {}),
   };
 }

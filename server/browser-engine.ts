@@ -388,6 +388,11 @@ export function pinnedBinaryPath(dataDir = DATA_DIR, platform: NodeJS.Platform =
   return join(dataDir, ENGINE_DIR, version, executableName(platform));
 }
 
+/** Layer installer path (`DATA_DIR/engines/agent-browser/agent-browser[.exe]`). */
+export function layerBinaryPath(dataDir = DATA_DIR, platform: NodeJS.Platform = process.platform): string {
+  return join(dataDir, "engines", "agent-browser", executableName(platform));
+}
+
 function onPath(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, exists: (p: string) => boolean): string | null {
   const pathValue = platform === "win32"
     ? Object.entries(env).findLast(([key]) => key.toUpperCase() === "PATH")?.[1]
@@ -436,6 +441,8 @@ export function resolveAgentBrowserBinary(options: BrowserLookupOptions = {}): s
   if (bundle && exists(bundle.directory)) return completePackage(bundle, exists) ? bundle.engine : null;
   const pinned = pinnedBinaryPath(options.dataDir, platform, options.arch);
   if (exists(pinned)) return pinned;
+  const layerBin = layerBinaryPath(options.dataDir, platform);
+  if (exists(layerBin)) return layerBin;
   if (options.managedOnly) return null;
   return onPath(env, platform, exists);
 }
@@ -566,7 +573,7 @@ export function browserEngineStatus(options: BrowserLookupOptions = {}): Browser
   const bundle = packagedBrowser(options);
   if (binaryPath) {
     const platform = options.platform ?? process.platform;
-    const managed = binaryPath === bundle?.engine || binaryPath === pinnedBinaryPath(options.dataDir, platform, options.arch);
+    const managed = binaryPath === bundle?.engine || binaryPath === pinnedBinaryPath(options.dataDir, platform, options.arch) || binaryPath === layerBinaryPath(options.dataDir, platform);
     if (managed) {
       const version = agentBrowserReleaseVersion(resolveAgentBrowserReleaseAsset(platform, options.arch));
       return { kind: "ready", binaryPath, version, managed };
@@ -729,11 +736,12 @@ export function noteBrowserEngineUnavailable(status: Extract<BrowserEngineStatus
 }
 
 export function agentBrowserBinaryExists(dataDir = DATA_DIR): boolean {
-  try {
-    return statSync(pinnedBinaryPath(dataDir)).isFile();
-  } catch {
-    return false;
+  for (const candidate of [pinnedBinaryPath(dataDir), layerBinaryPath(dataDir)]) {
+    try {
+      if (statSync(candidate).isFile()) return true;
+    } catch {}
   }
+  return false;
 }
 
 export const BUILT_IN_BROWSER_SYSTEM_PROMPT =

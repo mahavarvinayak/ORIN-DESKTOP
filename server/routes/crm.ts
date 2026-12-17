@@ -1,6 +1,8 @@
 // Owner/admin API over the ORIN CRM: generic CRUD for each entity in server/crm/types.ts, plus keyed settings.
 // A client session never reaches these: request-auth denies any route not on its allow-list.
+import { existsSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import {
@@ -62,6 +64,9 @@ import { isWidgetKey, parseWidgetRange } from "../crm/widgets.ts";
 import { openGuard, sendMessage as sendMail } from "../email/client.ts";
 import { EmailStore } from "../email/store.ts";
 import { readIcpProfile } from "../icp-context.ts";
+import { LINKEDIN_MCP_LAYER_ID, venvScriptPath } from "../layers/install-mcp.ts";
+import { LINKEDIN_MCP } from "../layers/pins.ts";
+import { createLayerStateStore } from "../layers/store.ts";
 import { listMcpServers } from "../mcp-registry.ts";
 import { authorizeEmailViaCloudBroker, listConnectedEmailViaCloudBroker, orinCloudBrokerUrl } from "../orin-cloud-broker.ts";
 import type { OutboundHold, OutboundHoldBot } from "../outbound-hold.ts";
@@ -361,10 +366,21 @@ function liveConnectionProbes(): ConnectionProbes {
       mailstore ??= new EmailStore(DATA_DIR);
       return mailstore.list().some((account) => account.smtp !== undefined);
     },
-    linkedinMcpAvailable: () =>
-      listMcpServers(loadConfig().mcpServers).some(
-        (server) => server.enabled !== false && /linkedin/iu.test(server.name),
-      ),
+    linkedinMcpAvailable: () => {
+      if (
+        listMcpServers(loadConfig().mcpServers).some(
+          (server) => server.enabled !== false && /linkedin/iu.test(server.name),
+        )
+      ) {
+        return true;
+      }
+      const layerStore = createLayerStateStore({ dataDir: DATA_DIR });
+      if (!layerStore.isEnabled("linkedin-mcp-server") || !layerStore.isEnabled(LINKEDIN_MCP_LAYER_ID)) {
+        return false;
+      }
+      const bin = venvScriptPath(join(DATA_DIR, "venvs", LINKEDIN_MCP.venv), LINKEDIN_MCP.command.script);
+      return existsSync(bin);
+    },
     // The connected-apps service is async; the row OAuth completed is the synchronous answer left for a list read.
     mailOAuthConfigured: () => {
       const row = getCrmService().repositories.connections.get("mail");

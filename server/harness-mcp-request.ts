@@ -10,20 +10,27 @@ import { withoutResultImages } from "./mcp-text-only.ts";
 export const MAX_INPUT_BYTES = 1_048_576;
 export const MAX_OUTPUT_BYTES = 16_777_216;
 export type RpcId = string | number | null;
-export type HarnessMcpKind = "browser" | "computer" | "data" | "email" | "device";
+export type HarnessMcpKind = "browser" | "computer" | "data" | "email" | "device" | "engines" | "skills";
 
-const NAMES: Record<HarnessMcpKind, string> = { browser: "Browser", computer: "Cloud computer", data: "Data", email: "Email", device: "Phone" };
-const INSTRUCTIONS: Partial<Record<HarnessMcpKind, string>> = { data: DATA_INSTRUCTIONS, email: EMAIL_INSTRUCTIONS };
+const NAMES: Record<HarnessMcpKind, string> = { browser: "Browser", computer: "Cloud computer", data: "Data", email: "Email", device: "Phone", engines: "Lead engines", skills: "Skills" };
+const INSTRUCTIONS: Partial<Record<HarnessMcpKind, string>> = {
+  data: DATA_INSTRUCTIONS,
+  email: EMAIL_INSTRUCTIONS,
+  engines: "Read-only local lead-generation engines (web page reader, email verification, DNS/DMARC checks, Google Maps, job boards, and domain OSINT).",
+  skills: "Read-only access to installed ORIN skill playbooks. Search with orin_search_skills and load full steps with orin_read_skill.",
+};
 const RECOVERY: Record<HarnessMcpKind, string> = {
   browser: " This failure does not establish that all browsers are unavailable. Inspect available connections with select_computer if that tool is present. Keep the requested computer and account; do not bypass a permission refusal or human takeover, and do not repeat an uncertain action without checking its result.",
   computer: " Keep working on the assigned cloud computer only; do not bypass a person's control of it, and take a fresh screenshot before repeating an action whose result is uncertain.",
   data: " The tables already loaded are unchanged; check with data_describe or SHOW TABLES before repeating a load, and do not repeat a statement whose result is uncertain.",
   email: " A send may or may not have gone; look in the Sent folder (EMAIL_SEARCH_MESSAGES) before repeating one.",
   device: " The phone may or may not have taken the action; take a fresh screenshot before repeating it, and never repeat a send.",
+  engines: " Check that the requested engine is installed and enabled in Settings -> CRM & Tools before retrying.",
+  skills: " Verify the skill pack is enabled in Settings -> CRM & Tools and retry with a valid skill id.",
 };
 
 export function parseHarnessMcpKind(value: unknown): HarnessMcpKind | null {
-  return value === "browser" || value === "computer" || value === "data" || value === "email" || value === "device" ? value : null;
+  return value === "browser" || value === "computer" || value === "data" || value === "email" || value === "device" || value === "engines" || value === "skills" ? value : null;
 }
 
 /** Node's fetch (undici) rejects with the socket error as its `cause`: refused before anything was sent, reset or closed after. */

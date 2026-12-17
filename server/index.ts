@@ -10,6 +10,8 @@ import type { WireBot, WireGroup, WireTask } from "../shared/wire.ts";
 import { ATTACHMENTS_DIR } from "./attachments.ts";
 import { ADDED_ENDPOINT_PREFIX } from "./openai-compat-endpoints.ts";
 import { VisibleSet } from "./bot-visibility.ts";
+import { closeBrowserSession, setBrowserViewport } from "./browser-engine.ts";
+import { BrowserRuntime } from "./browser-runtime.ts";
 import { createCacheKeepWarm } from "./cache-keepwarm.ts";
 import { CommandAllowlistStore } from "./command-allowlist.ts";
 import * as composio from "./composio.ts";
@@ -75,7 +77,9 @@ import { createMcpServerRoutes } from "./routes/mcp-servers.ts";
 import { createNotificationRoutes } from "./routes/notifications.ts";
 import { onboardingRoutes } from "./routes/onboarding.ts";
 import { createOrinDesktopCompatRoutes } from "./routes/orin-desktop-compat.ts";
+import { OWN_MCP_HTTP_PATH } from "./routes/own-mcp-http-path.ts";
 import { ownMcpHttpRoutes } from "./routes/own-mcp-http.ts";
+import { createSetupRequestRoutes } from "./routes/setup-request.ts";
 import { createStatusRoutes } from "./routes/status.ts";
 import { dispatchRoutes, type RouteHandler } from "./routes/table.ts";
 import { createTaskRoutes } from "./routes/tasks.ts";
@@ -163,7 +167,7 @@ function broadcast(payload: Record<string, unknown>, _options?: { adminOnly?: bo
       streamHistory.splice(0, streamHistory.length - STREAM_HISTORY_LIMIT);
     }
   }
-  for (const client of [...sseClients]) {
+  for (const client of Array.from(sseClients)) {
     if (!client.send(kind, frame, id)) sseClients.delete(client);
   }
 }
@@ -254,6 +258,7 @@ const turnEngine = createOrinTurnEngine({
     broadcast({ kind: "config", ...configStatus() });
   },
   mcpConfigBusy,
+  browserRuntime: () => browserRuntime,
 });
 
 const routines: any = new Proxy({ start() {}, stop() {}, list: () => [], listForBot: () => [], forBot: () => [], get: () => undefined }, { get(t, p) { return p in t ? (t as Record<PropertyKey, unknown>)[p] : () => []; } });
@@ -368,7 +373,12 @@ const LOCAL_BROWSERS = true;
 const allVisible = () => new VisibleSet(store.bots, store.groups, { kind: "all" });
 
 const browserLive = { closeAll: () => {}, closeForSession: () => {}, closeForBot: () => {} } as never;
-const browserRuntime = { heldBy: () => null } as never;
+const browserRuntime = new BrowserRuntime({
+  closeBrowser: async (_session, spec) => closeBrowserSession(spec.command, spec.env),
+  applyViewport: async (spec, size) => {
+    await setBrowserViewport(spec.command, spec.env, size);
+  },
+});
 const memoryUpkeep = createMemoryUpkeep({
   bots: () => store.bots,
   bot: (id) => store.bot(id) ?? undefined,
@@ -886,6 +896,12 @@ const ROUTES: RouteHandler[] = [
     reply: (id) => wireBot(store.bot(id)!),
   }),
   createNotificationRoutes(),
+  createSetupRequestRoutes({
+    store,
+    startTurn: turnEngine.startTurn,
+    threadBusy: turnEngine.threadBusy,
+    language: () => cfg.language ?? "en",
+  }),
   createOrinDesktopCompatRoutes({ store, cfg, defaultSelection }),
 ];
 
@@ -902,6 +918,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
   const method = req.method ?? "GET";
 
   try {
+    if (path.startsWith(OWN_MCP_HTTP_PATH)) {
+      await ownMcpHttpRoutes({ req, res, url, path, method, auth: { kind: "loopback", scopes: [] }, json, readBody });
+      return;
+    }
     if (path.startsWith("/api/internal/")) {
       await turnEngine.handleInternalRequest({ req, res, url, path, method, json, readBody });
       return;
@@ -1075,6 +1095,7 @@ const shutdown = createGracefulShutdown({
     () => stopInboundSyncLoop(),
     () => routines.stop(),
     () => turnEngine.shutdown(),
+    () => browserRuntime.closeAll(),
     () => bus.flushWithin(2_000),
     () => new Promise<void>((resolve) => { server.close(() => resolve()); }),
     () => releaseDataDirLease(),

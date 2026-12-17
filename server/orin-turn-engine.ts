@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { mkdirSync } from "node:fs";
-import { basename } from "node:path";
+import { existsSync, mkdirSync } from "node:fs";
+import { basename, join } from "node:path";
 
 import { isHiddenDisabledDriver } from "../shared/ai-provider-presets.ts";
 import { approvalModeFor } from "../shared/approval-mode.ts";
@@ -12,11 +12,23 @@ import { admit } from "./admission.ts";
 import { saveImage } from "./attachments.ts";
 import { ADDED_ENDPOINT_PREFIX } from "./openai-compat-endpoints.ts";
 import { autoVerdict, deliverFullAccessApproval, undeliveredApprovalTool } from "./auto-approve.ts";
+import {
+  agentBrowserIntegration,
+  browserEngineEncryptionKey,
+  browserEngineStatus,
+  browserSessionId,
+  BUILT_IN_BROWSER_SYSTEM_PROMPT,
+} from "./browser-engine.ts";
+import type { BrowserRuntime } from "./browser-runtime.ts";
+import { openGate, type EgressGate } from "./browser/egress/gate.ts";
+import { refusalFor, REFUSAL_TEXT } from "./browser/egress/policy.ts";
 import { commandAllowlistCandidate, type CommandAllowlistStore } from "./command-allowlist.ts";
 import * as composio from "./composio.ts";
 import { DATA_DIR, builtInBrowserEnabled, customMcpServers, type AppConfig } from "./config.ts";
 import type { ModelSelection, ProviderInstance, RequestOutcome, RuntimeEvent, SendTurnInput } from "./contracts.ts";
 import type { Coordinator, HostTurnResult } from "./coordinator.ts";
+import { CRM_INSTRUCTIONS, CRM_INTERNAL_MCP_PATH, CRM_TOOL_NAMES, crmRpc } from "./crm/mcp-tools.ts";
+import { getCrmService } from "./crm/service.ts";
 import { appendDecision } from "./decision-log.ts";
 import type { DirectSendInput, DirectSendReceipt } from "./direct-send.ts";
 import { createEmailHost, EMAIL_INTERNAL_MCP_PATH, type EmailHostDeps } from "./email/host.ts";
@@ -26,7 +38,13 @@ import { publicReplyEvent } from "./harness/public-reply.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import { harnessMcpTokenEnv } from "./harness-mcp-token.ts";
 import { createDispatchClaims } from "./host/dispatch-claims.ts";
-import { icpPromptBlock, readIcpProfile } from "./icp-context.ts";
+import { readIcpProfile } from "./icp-context.ts";
+import { LINKEDIN_MCP_LAYER_ID, venvScriptPath } from "./layers/install-mcp.ts";
+import { LINKEDIN_MCP } from "./layers/pins.ts";
+import { createLayerStateStore } from "./layers/store.ts";
+import { gateServer } from "./mcp-gate-config.ts";
+import { ENGINES_INTERNAL_MCP_PATH, enginesRpc } from "./orin-engines-mcp.ts";
+import { listSkillCatalog, routeSkillsPromptPart, SKILLS_INTERNAL_MCP_PATH, skillsRpc } from "./orin-skills-mcp.ts";
 import { AGENTS_NODE_FLAG, SPAWNED_PROXIES } from "./proxy-paths.ts";
 import { redactSecretsInText } from "./redact.ts";
 import type { RequestAuth } from "./request-auth.ts";
@@ -40,7 +58,30 @@ import type { SessionRegistry } from "./sessions.ts";
 import { drainSteeredMessages, queueSteeredMessage } from "./steer-queue.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 import { botPersona, buildSystemPrompt, composioSystemPrompt } from "./system-prompt.ts";
+import { ToolResults } from "./tool-results.ts";
 import { workspaceDir } from "./workspace.ts";
+
+const BASE_ALLOWED_AGENT_TOOLS = [
+  "list_bots",
+  "coordinate_bots",
+  "assignment_status",
+  "list_models",
+  "tool_result_read",
+] as const;
+
+const CHIEF_EXTRA_AGENT_TOOLS = [
+  "list_team_setup",
+  "list_team_library",
+] as const;
+
+/** Exact agents-MCP tool names backed by live handlers in this desktop harness. */
+export function allowedAgentToolsFor(chief: boolean): string[] {
+  return [
+    ...BASE_ALLOWED_AGENT_TOOLS,
+    ...CRM_TOOL_NAMES,
+    ...(chief ? CHIEF_EXTRA_AGENT_TOOLS : []),
+  ];
+}
 
 export class DirectSendRefused extends Error {
   readonly status: number;
@@ -58,7 +99,7 @@ export interface InternalCapability {
   threadId: string;
   generation: string;
   turnId?: string;
-  kind: "agents" | "connectors" | "email" | "hooks" | "browser";
+  kind: "agents" | "connectors" | "email" | "hooks" | "browser" | "engines" | "skills";
   depth: number;
   revoked?: true;
 }
@@ -77,11 +118,44 @@ export interface OrinTurnEngineDeps {
   configStatus: () => Record<string, unknown>;
   persistMcpServers: (next: Record<string, unknown>) => void;
   mcpConfigBusy: { get(): boolean; set(v: boolean): void };
+  browserRuntime?: BrowserRuntime | (() => BrowserRuntime | null | undefined);
 }
 
 export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
   const { store, registry, bus, sessions, commandAllowlist, broadcast } = deps;
   const sendSequencer = new SendSequencer();
+  const toolResults = new ToolResults();
+
+  let egressGate: EgressGate | null = null;
+  let egressGatePromise: Promise<EgressGate> | null = null;
+  const ensureEgressGate = async (): Promise<EgressGate> => {
+    if (egressGate) return egressGate;
+    if (!egressGatePromise) {
+      egressGatePromise = openGate({
+        decide: async (target, addresses) => {
+          const reason = await refusalFor(target, addresses, {
+            host: "desktop",
+            ownPort: (p) => p === deps.port(),
+            botPort: async () => false,
+            localNetwork: deps.cfg().browserEngine?.egress?.localNetwork === true,
+            allowed: () => false,
+          });
+          return reason ? REFUSAL_TEXT[reason] : null;
+        },
+      })
+        .then((gate) => {
+          egressGate = gate;
+          return gate;
+        })
+        .catch((err) => {
+          egressGatePromise = null;
+          throw err;
+        });
+    }
+    return egressGatePromise;
+  };
+  const activeBrowserRuntime = (): BrowserRuntime | null =>
+    typeof deps.browserRuntime === "function" ? (deps.browserRuntime() ?? null) : (deps.browserRuntime ?? null);
 
   const internalCapabilities = new Map<string, InternalCapability>();
   const activeInternalGenerationByThread = new Map<string, string>();
@@ -387,6 +461,8 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
 
   function buildBotMcpEnvAndArgs(bot: BotRecord, threadId: string, generation: string, cfg: AppConfig): {
     integrations: NonNullable<SendTurnInput["integrations"]>;
+    hasBrowser: boolean;
+    hasLinkedIn: boolean;
   } {
     const port = deps.port();
     const baseUrl = `http://127.0.0.1:${port}`;
@@ -404,6 +480,20 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       kind: "email",
       depth: 0,
     });
+    const enginesToken = mintInternalCapability({
+      botId: bot.id,
+      threadId,
+      generation,
+      kind: "engines",
+      depth: 0,
+    });
+    const skillsToken = mintInternalCapability({
+      botId: bot.id,
+      threadId,
+      generation,
+      kind: "skills",
+      depth: 0,
+    });
     const connectorsToken = mintInternalCapability({
       botId: bot.id,
       threadId,
@@ -412,7 +502,35 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       depth: 0,
     });
 
-    const customServers = customMcpServers(cfg, bot.mcpServers ?? undefined, bot.id);
+    const customServers = { ...customMcpServers(cfg, bot.mcpServers ?? undefined, bot.id) };
+    let hasLinkedIn = Object.keys(customServers).some((name) => /linkedin/iu.test(name));
+    if (!hasLinkedIn) {
+      const layerStore = createLayerStateStore({ dataDir: DATA_DIR });
+      const linkedinBin = venvScriptPath(join(DATA_DIR, "venvs", LINKEDIN_MCP.venv), LINKEDIN_MCP.command.script);
+      if (
+        layerStore.isEnabled("linkedin-mcp-server") &&
+        layerStore.isEnabled(LINKEDIN_MCP_LAYER_ID) &&
+        existsSync(linkedinBin)
+      ) {
+        const gated = gateServer({
+          name: "linkedin",
+          server: { command: linkedinBin, args: [...LINKEDIN_MCP.command.args], env: {} },
+          threadId,
+          budget: 0,
+          nodeEnv: AGENTS_NODE_FLAG,
+        });
+        if (gated) {
+          customServers.linkedin = gated;
+          hasLinkedIn = true;
+        }
+      }
+    }
+
+    const hasBrowser =
+      builtInBrowserEnabled(cfg) &&
+      bot.browser !== false &&
+      Boolean(activeBrowserRuntime()) &&
+      browserEngineStatus().kind === "ready";
 
     const integrations: NonNullable<SendTurnInput["integrations"]> = {
       agents: {
@@ -424,6 +542,12 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
           ORIN_BOT_ID: bot.id,
           ORIN_THREAD_ID: threadId,
           ORIN_COMMS_TOKEN: agentsToken,
+          ORIN_LOCAL_VM: "0",
+          ORIN_SKILL_BURGER: "0",
+          ORIN_MEMORY_ENABLED: "0",
+          ORIN_TEAMMATE_SKILLS: "0",
+          ORIN_CHIEF_OF_STAFF: bot.chiefOfStaff ? "1" : "0",
+          ORIN_ALLOWED_AGENT_TOOLS: allowedAgentToolsFor(Boolean(bot.chiefOfStaff)).join(","),
         },
       },
       email: {
@@ -435,8 +559,45 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
           [harnessMcpTokenEnv("email")]: emailToken,
         },
       },
+      engines: {
+        command: process.execPath,
+        args: [SPAWNED_PROXIES.harnessMcp, "engines"],
+        env: {
+          ...AGENTS_NODE_FLAG,
+          ORIN_HARNESS_URL: baseUrl,
+          [harnessMcpTokenEnv("engines")]: enginesToken,
+        },
+      },
+      skills: {
+        command: process.execPath,
+        args: [SPAWNED_PROXIES.harnessMcp, "skills"],
+        env: {
+          ...AGENTS_NODE_FLAG,
+          ORIN_HARNESS_URL: baseUrl,
+          [harnessMcpTokenEnv("skills")]: skillsToken,
+        },
+      },
       ...(Object.keys(customServers).length > 0 ? { custom: customServers } : {}),
     };
+
+    if (hasBrowser) {
+      const browserToken = mintInternalCapability({
+        botId: bot.id,
+        threadId,
+        generation,
+        kind: "browser",
+        depth: 0,
+      });
+      integrations.browser = {
+        command: process.execPath,
+        args: [SPAWNED_PROXIES.harnessMcp, "browser"],
+        env: {
+          ...AGENTS_NODE_FLAG,
+          ORIN_HARNESS_URL: baseUrl,
+          [harnessMcpTokenEnv("browser")]: browserToken,
+        },
+      };
+    }
 
     if (composio.configured(cfg)) {
       integrations.composio = {
@@ -452,29 +613,39 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       };
     }
 
-    return { integrations };
+    return { integrations, hasBrowser, hasLinkedIn };
   }
 
   function buildBotSystemPrompt(
     bot: BotRecord,
     cfg: AppConfig,
     agentsIntegration: { env?: Record<string, string | undefined> } | undefined,
-    hasComposio: boolean,
+    flags: { taskPrompt?: string; hasBrowser?: boolean; hasLinkedIn?: boolean; hasEmail?: boolean; hasComposio?: boolean },
   ) {
     const icp = readIcpProfile();
-    const icpText = icpPromptBlock(icp);
     const crmNote = [
-      "ORIN Local Lead-Generation CRM & Enrichment Engine is active on this machine.",
-      `You can read/write CRM entities and ICP rules via ORIN local API at http://127.0.0.1:${deps.port()}/api/crm.`,
-    ].join(" ");
-    const composioNote = hasComposio ? composioSystemPrompt(bot.connectorTools) : "";
+      CRM_INSTRUCTIONS,
+      "Do not call local HTTP URLs directly; use your mounted MCP tools.",
+      "For public research and verification, use orin_engines_status and the local engine tools (orin_fetch_page, orin_verify_email, orin_check_domain_dns, orin_search_google_maps, orin_search_jobs, orin_search_domain_osint).",
+      flags.hasLinkedIn
+        ? "A read-only LinkedIn MCP server is mounted for research; automated connection requests, DMs, comments, likes, and posts are blocked in v1."
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const composioNote = flags.hasComposio ? composioSystemPrompt(bot.connectorTools) : "";
+    const emailNote = flags.hasEmail && emailHost.available() ? emailHost.prompt(bot) : "";
+    const skillPart = routeSkillsPromptPart(bot, flags.taskPrompt ?? "");
     const parts = [
-      ...(icpText ? [{ id: "icp-extra", label: "ICP Rules", text: icpText }] : []),
-      { id: "crm-engine", label: "ORIN CRM & Pipeline", text: crmNote },
+      { id: "crm-engine", label: "ORIN CRM & Pipeline", text: `\n\n${crmNote}` },
+      ...(emailNote ? [{ id: "email", label: "Email", text: emailNote }] : []),
       ...(composioNote ? [{ id: "composio", label: "Connected Apps (Composio Email)", text: composioNote }] : []),
+      ...(flags.hasBrowser ? [{ id: "browser", label: "Built-in Browser", text: BUILT_IN_BROWSER_SYSTEM_PROMPT }] : []),
+      ...(skillPart ? [skillPart] : []),
     ];
     return buildSystemPrompt(botPersona(bot), bot.soul ?? "", parts, agentsIntegration, {
       rules: cfg.everyBotRules,
+      pagesOff: true,
       icp,
     });
   }
@@ -551,8 +722,18 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       mkdirSync(cwd, { recursive: true });
     } catch {}
 
-    const { integrations } = buildBotMcpEnvAndArgs(bot, threadId, generation, cfg);
-    const systemPrompt = buildBotSystemPrompt(bot, cfg, integrations.agents, Boolean(integrations.composio));
+    const existingTask = store.taskByThread(bot.id, threadId);
+    if (existingTask?.setupRequest) {
+      store.patchTask(bot.id, threadId, { setupRequest: undefined });
+    }
+    const { integrations, hasBrowser, hasLinkedIn } = buildBotMcpEnvAndArgs(bot, threadId, generation, cfg);
+    const systemPrompt = buildBotSystemPrompt(bot, cfg, integrations.agents, {
+      taskPrompt: text,
+      hasBrowser,
+      hasLinkedIn,
+      hasEmail: Boolean(integrations.email),
+      hasComposio: Boolean(integrations.composio),
+    });
     const task = store.taskByThread(bot.id, threadId);
     const resumeCursor = task?.resumeCursors?.[instance.instanceId] ?? bot.resumeCursors?.[instance.instanceId];
     const approvalMode = approvalModeFor(bot);
@@ -581,15 +762,16 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
         systemStable: systemPrompt.stable,
         systemVolatile: systemPrompt.volatile,
         integrations,
-        ...(builtInBrowserEnabled(cfg) && bot.browser !== false ? { preloadBrowserTools: false } : {}),
+        ...(hasBrowser ? { preloadBrowserTools: false } : {}),
       });
       if (claim.cancelled) {
         retiredTurns.add(dispatch.turnId);
         await instance.adapter.interruptTurn(threadId, dispatch.turnId).catch(() => {});
       } else {
         liveTurnByThread.set(threadId, dispatch.turnId);
-        const cap = [...internalCapabilities.values()].find((c) => c.generation === generation);
-        if (cap) cap.turnId = dispatch.turnId;
+        for (const cap of internalCapabilities.values()) {
+          if (cap.generation === generation) cap.turnId = dispatch.turnId;
+        }
       }
     } catch (err) {
       directTurnDispatchClaims.delete(threadId);
@@ -1043,14 +1225,185 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       return true;
     }
 
+    const assertActive = () => {
+      if (cap.revoked) throw Object.assign(new Error("Turn ended"), { status: 401 });
+    };
+    const sendRpcError = (err: unknown) => {
+      const typed = err as { status?: unknown } | null;
+      const status = typeof typed?.status === "number" && typed.status >= 400 && typed.status < 600 ? typed.status : 500;
+      json(res, status, { error: err instanceof Error ? err.message : String(err) });
+    };
+
     if (path === EMAIL_INTERNAL_MCP_PATH && method === "POST") {
-      const body = await readBody(req);
-      const reply = await emailHost.handle(
-        body,
+      if (cap.kind !== "email") {
+        json(res, 403, { error: "forbidden capability kind" });
+        return true;
+      }
+      try {
+        const body = await readBody(req);
+        const result = await emailHost.handle(
+          body,
+          { botId: senderBot.id, threadId: cap.threadId },
+          assertActive,
+        );
+        json(res, 200, { result });
+      } catch (err) {
+        sendRpcError(err);
+      }
+      return true;
+    }
+
+    if (path === CRM_INTERNAL_MCP_PATH && method === "POST") {
+      if (cap.kind !== "agents") {
+        json(res, 403, { error: "forbidden capability kind" });
+        return true;
+      }
+      try {
+        const body = await readBody(req);
+        const result = await crmRpc(body, { service: getCrmService(), assertActive });
+        json(res, 200, { result });
+      } catch (err) {
+        sendRpcError(err);
+      }
+      return true;
+    }
+
+    if (path === ENGINES_INTERNAL_MCP_PATH && method === "POST") {
+      if (cap.kind !== "engines") {
+        json(res, 403, { error: "forbidden capability kind" });
+        return true;
+      }
+      try {
+        const body = await readBody(req);
+        const result = await enginesRpc(body, { dataDir: DATA_DIR, assertActive });
+        json(res, 200, { result });
+      } catch (err) {
+        sendRpcError(err);
+      }
+      return true;
+    }
+
+    if (path === SKILLS_INTERNAL_MCP_PATH && method === "POST") {
+      if (cap.kind !== "skills") {
+        json(res, 403, { error: "forbidden capability kind" });
+        return true;
+      }
+      try {
+        const body = await readBody(req);
+        const result = await skillsRpc(body, { dataDir: DATA_DIR, assertActive });
+        json(res, 200, { result });
+      } catch (err) {
+        sendRpcError(err);
+      }
+      return true;
+    }
+
+    if (path === "/api/internal/skills" && method === "GET") {
+      if (cap.kind !== "skills" && cap.kind !== "agents") {
+        json(res, 403, { error: "forbidden capability kind" });
+        return true;
+      }
+      const query = url.searchParams.get("q") ?? url.searchParams.get("query") ?? "";
+      const role = url.searchParams.get("role") ?? "";
+      const layerId = url.searchParams.get("layerId") ?? "";
+      const rawLimit = Number(url.searchParams.get("limit") ?? "10");
+      json(res, 200, listSkillCatalog({ query, role, layerId, limit: Number.isFinite(rawLimit) ? rawLimit : 10 }));
+      return true;
+    }
+
+    if (path === "/api/internal/browser/mcp" && method === "POST") {
+      if (cap.kind !== "browser") {
+        json(res, 403, { error: "forbidden capability kind" });
+        return true;
+      }
+      const runtime = activeBrowserRuntime();
+      if (!runtime) {
+        json(res, 503, { error: "Built-in browser runtime is unavailable." });
+        return true;
+      }
+      const cfg = deps.cfg();
+      if (!builtInBrowserEnabled(cfg) || senderBot.browser === false) {
+        json(res, 403, { error: "Built-in browser is disabled for this bot." });
+        return true;
+      }
+      const status = browserEngineStatus();
+      if (status.kind !== "ready") {
+        json(res, 503, { error: `Built-in browser is not ready: ${status.reason}` });
+        return true;
+      }
+      try {
+        assertActive();
+        const body = await readBody(req);
+        const rpcMethod = body?.method;
+        if (rpcMethod !== "tools/list" && rpcMethod !== "tools/call") {
+          json(res, 400, { error: "Unsupported browser method." });
+          return true;
+        }
+        const gate = await ensureEgressGate();
+        const session = browserSessionId(senderBot.id, "", DATA_DIR);
+        const spec = agentBrowserIntegration({
+          binaryPath: status.binaryPath,
+          session,
+          encryptionKey: browserEngineEncryptionKey(DATA_DIR),
+          persistent: true,
+          headless: true,
+          egressPort: gate.port,
+          dataDir: DATA_DIR,
+        });
+        const result = await runtime.agentRpc(session, spec, rpcMethod, body?.params ?? {}, assertActive, {
+          botId: senderBot.id,
+          threadId: cap.threadId,
+        });
+        json(res, 200, { result });
+      } catch (err) {
+        sendRpcError(err);
+      }
+      return true;
+    }
+
+    if (path === "/api/internal/tool-timing" && method === "POST") {
+      res.writeHead(204);
+      res.end();
+      return true;
+    }
+
+    if (path === "/api/internal/tool-result" && method === "POST") {
+      if (cap.kind !== "agents") {
+        json(res, 403, { error: "forbidden capability kind" });
+        return true;
+      }
+      const body = await readBody(req).catch(() => null);
+      if (!body || typeof body.text !== "string") {
+        json(res, 400, { error: "text is required." });
+        return true;
+      }
+      const saved = toolResults.save(
         { botId: senderBot.id, threadId: cap.threadId },
-        () => { if (cap.revoked) throw Object.assign(new Error("Turn ended"), { status: 401 }); },
+        body.text,
+        body.truncated === true,
       );
-      json(res, 200, reply);
+      json(res, 200, saved);
+      return true;
+    }
+
+    if (path === "/api/internal/tool-result" && method === "GET") {
+      if (cap.kind !== "agents") {
+        json(res, 403, { error: "forbidden capability kind" });
+        return true;
+      }
+      const id = url.searchParams.get("id")?.trim() ?? "";
+      const offsetRaw = url.searchParams.get("offset");
+      const offset = offsetRaw === null || offsetRaw === "" ? 0 : Number(offsetRaw);
+      if (!id || !Number.isSafeInteger(offset) || offset < 0) {
+        json(res, 400, { error: "Invalid id or offset." });
+        return true;
+      }
+      const found = toolResults.read({ botId: senderBot.id, threadId: cap.threadId }, id, offset);
+      if (!found) {
+        json(res, 404, { error: "Saved tool result not found or expired." });
+        return true;
+      }
+      json(res, 200, found);
       return true;
     }
 
@@ -1333,9 +1686,19 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       }
     },
     shutdown() {
-      for (const tid of [...runningTurnEngines.keys()]) {
+      for (const tid of Array.from(runningTurnEngines.keys())) {
         const bot = store.botByThread(tid);
         if (bot) void interruptDirectThread(bot.id, tid);
+      }
+      if (egressGate) {
+        const gate = egressGate;
+        egressGate = null;
+        egressGatePromise = null;
+        void gate.close().catch(() => {});
+      } else if (egressGatePromise) {
+        const pending = egressGatePromise;
+        egressGatePromise = null;
+        void pending.then((gate) => gate.close()).catch(() => {});
       }
       coordinator.close();
     },

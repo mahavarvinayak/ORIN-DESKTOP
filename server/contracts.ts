@@ -215,6 +215,10 @@ export interface SendTurnInput {
     email?: { command: string; args: string[]; env: Record<string, string> };
     /** The paired phone's app tools' MCP proxy: the harness holds the jobs and the per-bot verdict. */
     device?: { command: string; args: string[]; env: Record<string, string> };
+    /** Local CLI lead-generation engines' MCP proxy (obscura, email verification, DMARC, Maps, JobSpy, theHarvester). */
+    engines?: { command: string; args: string[]; env: Record<string, string> };
+    /** Installed ORIN skill-pack search and read MCP proxy. */
+    skills?: { command: string; args: string[]; env: Record<string, string> };
     /** dweb daemon tools; `url` is the dweb HTTP base. */
     dweb?: { url: string };
     /** The user's MCP servers, mounted without any pre-allow; a driver skips a kind it cannot speak. */
