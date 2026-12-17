@@ -18,7 +18,7 @@ import {
 import { api } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { copyText } from "@/lib/copy-text";
-import { installUpdate, updaterMessage, useUpdaterState } from "@/lib/updater";
+import { installUpdate, UPDATES_DISABLED_MESSAGE, updaterConfigured, updaterMessage, useUpdaterState } from "@/lib/updater";
 import { openExternalLink } from "@/lib/app-links";
 import { crmClient } from "@/crm/api/client";
 import { LinkedInGuardCard } from "@/crm/components/LinkedInGuardCard";
@@ -56,8 +56,8 @@ interface EmailToolkit {
 }
 
 const EMAIL_PROVIDERS: EmailToolkit[] = [
-  { slug: "gmail", label: "Gmail & Google Workspace", blurb: "Personal Gmail or custom-domain Google Workspace via OAuth" },
-  { slug: "outlook", label: "Outlook & Microsoft 365", blurb: "Outlook, Hotmail, or Microsoft 365 business mail via OAuth" },
+  { slug: "gmail", label: "Gmail & Google Workspace", blurb: "Personal Gmail or custom-domain Google Workspace" },
+  { slug: "outlook", label: "Outlook & Microsoft 365", blurb: "Outlook, Hotmail, or Microsoft 365 business mail" },
 ];
 
 export function OrinEmailLinkedInPage() {
@@ -157,9 +157,9 @@ export function OrinEmailLinkedInPage() {
         ok: res.ok,
         text: res.ok
           ? action === "connect"
-            ? "LinkedIn MCP connected."
+            ? "LinkedIn connected."
             : action === "test"
-              ? "LinkedIn MCP session verified and ready."
+              ? "LinkedIn session verified and ready."
               : "LinkedIn disconnected."
           : ("reason" in res && typeof res.reason === "string" ? res.reason : `LinkedIn ${action} failed.`),
       });
@@ -208,14 +208,14 @@ export function OrinEmailLinkedInPage() {
       <SettingsGroup label="Email (One-Click Sign In)" block="composio-email">
         <SettingsRows>
           <SettingRow
-            title="ORIN Email OAuth Bridge"
+            title="One-Click Email Sign-In"
             subtitle={
               licensed === false
                 ? "Activate your ORIN license to enable one-click Gmail and Outlook sign-in (or use SMTP / IMAP below)"
                 : oauthReady
-                  ? "Ready — click any provider below to authorize in one click"
+                  ? "Ready — click any provider below to connect in one click"
                   : loading
-                    ? "Checking managed OAuth status..."
+                    ? "Checking sign-in service status..."
                     : "One-click email sign-in is unavailable right now"
             }
           >
@@ -285,7 +285,9 @@ export function OrinEmailLinkedInPage() {
 
       {/* 2. Direct SMTP / IMAP Mailbox */}
       <SettingsGroup label="Direct Mailbox (SMTP / IMAP)" block="direct-email">
-        <EmailCard />
+        <SettingsRows>
+          <EmailCard />
+        </SettingsRows>
       </SettingsGroup>
 
       {/* 3. LinkedIn (Local MCP Session) */}
@@ -295,7 +297,7 @@ export function OrinEmailLinkedInPage() {
             title="LinkedIn Account"
             subtitle={
               liConnected
-                ? "Connected via local LinkedIn MCP"
+                ? "Connected via local LinkedIn session"
                 : "Sign in locally for read-only profile verification, posts, and jobs. Automated sending is disabled in v1."
             }
           >
@@ -398,21 +400,29 @@ function AppUpdatesRow() {
   const updater = useUpdaterState();
   const [checkedOnce, setCheckedOnce] = useState(false);
   const hasBridge = typeof window !== "undefined" && Boolean(window.ogb?.updater);
+  const configured = hasBridge && updater !== null && updaterConfigured(updater);
+  const unconfigured = !hasBridge || (updater !== null && !updaterConfigured(updater));
   const status = updater?.status ?? "idle";
   const busy = status === "checking" || status === "downloading" || status === "preparing" || status === "installing";
-  let subtitle = "Checks automatically when a release feed is configured";
-  if (status === "checking") subtitle = "Checking for updates...";
-  else if (status === "downloading") {
-    const pct = typeof updater?.percent === "number" ? ` (${Math.round(updater.percent)}%)` : "";
-    subtitle = `Downloading ORIN ${updater?.version ?? ""}${pct}`.trim();
-  } else if (status === "preparing") subtitle = "Preparing update...";
-  else if (status === "downloaded") subtitle = `ORIN ${updater?.version ?? "new version"} is ready to install`;
-  else if (status === "installing") subtitle = "Restarting to apply update...";
-  else if (status === "error") subtitle = updaterMessage(updater) ?? "Could not check for updates.";
-  else if (checkedOnce && status === "idle") subtitle = "You are on the latest version";
+  let subtitle = unconfigured
+    ? UPDATES_DISABLED_MESSAGE
+    : updater === null
+      ? "Checking update settings..."
+      : "Checks automatically when a release feed is configured";
+  if (!unconfigured) {
+    if (status === "checking") subtitle = "Checking for updates...";
+    else if (status === "downloading") {
+      const pct = typeof updater?.percent === "number" ? ` (${Math.round(updater.percent)}%)` : "";
+      subtitle = `Downloading ORIN ${updater?.version ?? ""}${pct}`.trim();
+    } else if (status === "preparing") subtitle = "Preparing update...";
+    else if (status === "downloaded") subtitle = `ORIN ${updater?.version ?? "new version"} is ready to install`;
+    else if (status === "installing") subtitle = "Restarting to apply update...";
+    else if (status === "error") subtitle = updaterMessage(updater) ?? "Could not check for updates.";
+    else if (checkedOnce && status === "idle" && configured) subtitle = "You are on the latest version";
+  }
   return (
     <SettingRow title="App Updates" subtitle={subtitle}>
-      {status === "downloaded" ? (
+      {configured && status === "downloaded" ? (
         <button
           type="button"
           onClick={() => void installUpdate()}
@@ -420,10 +430,14 @@ function AppUpdatesRow() {
         >
           Restart to update
         </button>
+      ) : unconfigured ? (
+        <span className="rounded-full bg-ink/10 px-2.5 py-0.5 text-[12px] font-medium text-ink-secondary">
+          Not enabled
+        </span>
       ) : (
         <button
           type="button"
-          disabled={busy || !hasBridge}
+          disabled={busy || !configured}
           onClick={() => { setCheckedOnce(true); void window.ogb?.updater?.check(); }}
           className="inline-flex items-center gap-1.5 rounded-lg border border-hairline/60 bg-raised/60 px-3 py-1.5 text-[12px] font-medium text-ink hover:bg-raised disabled:opacity-50"
         >

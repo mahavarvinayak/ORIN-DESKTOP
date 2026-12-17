@@ -37,6 +37,19 @@ export function unfoldedThreadBots(): ReadonlySet<string> {
   return cache.ids;
 }
 
+/** Accordion helper: keep only `botId` unfolded (or collapse all when null). */
+export function setOnlyThreadsUnfolded(botId: string | null): void {
+  const kept = botId ? [botId] : [];
+  const raw = JSON.stringify(kept);
+  if (cache && cache.raw === raw) return;
+  cache = { raw, ids: new Set(kept) };
+  try {
+    storage()?.setItem(UNFOLDED_THREADS_KEY, raw);
+  } catch {
+  }
+  for (const listener of listeners) listener();
+}
+
 export function setThreadsUnfolded(botId: string, unfolded: boolean): void {
   const ids = [...unfoldedThreadBots()].filter((id) => id !== botId);
   if (unfolded) ids.push(botId);

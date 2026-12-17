@@ -57,7 +57,6 @@ import {
   sidebarSectionLabel,
   userSectionId,
   userSectionName,
-  withPrimaryTile,
   withUnreadSection,
 } from "@/lib/sidebar-layout";
 import { stepKey, type BotDropPlace } from "@/lib/sidebar-bot-drop";
@@ -81,6 +80,7 @@ import { PHONE_TOP_BUTTON, SIMPLE_CORNER_BUTTON, SIMPLE_ROW_FOCUS, SIMPLE_TOP_BU
 import { isSidebarToggle } from "@/lib/keyboard-shortcuts";
 import { SidebarRailSeparator, SidebarRailTop, SimpleRailFooter } from "./SidebarSimpleRail";
 import { useShowThreads } from "@/lib/thread-preferences";
+import { setOnlyThreadsUnfolded, unfoldedThreadBots } from "@/lib/thread-fold-preferences";
 import { useBotUnread } from "./unread-notice";
 import { attentionHasRunningWork, attentionJump, crossBotAttentionThreads, hasCrossBotRunningWork, runningRoutineRun, SidebarBotActivity, sidebarBotActivityTasks, sidebarBotStatus } from "./SidebarBotActivity";
 import { DROP_ZONE, SidebarTileGrid, useTileUnpinDrop } from "./SidebarTiles";
@@ -91,7 +91,7 @@ import { SidebarRecentConversations } from "./SidebarRecentConversations";
 import { SidebarAttentionPanel } from "./SidebarAttentionPanel";
 import { usePopoverDismiss } from "@/hooks/use-popover-dismiss";
 import { useAdvancedMode } from "@/lib/interface-mode";
-import { myDefaultBot, useViewerEmail, useWelcomingBot } from "@/lib/default-bot";
+import { useViewerEmail, useWelcomingBot } from "@/lib/default-bot";
 import { PinnedBotRoster, PinnedCircleThreadSection } from "./PinnedCircleThreads";
 import { archiveBotWithNotice, onArchiveNotice, type ArchiveNotice } from "./bot-archive";
 import { ArchivedBotsPanel, botConfirmProps, type BotConfirmKind } from "./ArchivedBotsPanel";
@@ -466,7 +466,7 @@ export function BotThreadList({ bot, selected, drafting, query, pendingQueued, r
   useSnoozeExpiry(tasks);
   const bulk = useBulkSelect();
   const { own: ownTasks, helpers } = bulk.active ? { own: tasks, helpers: [] } : partitionHelperThreads(tasks, bot.threadId, query, projects, bot.mainThreadId);
-  const visibleTasks = orderedThreadList(visibleSidebarThreads(ownTasks, bot.threadId, query, projects, showAll || bulk.active, routineRuns, bot.mainThreadId)), mainTask = visibleTasks.find((task) => task.threadId === bot.mainThreadId), aside = archivedAside(ownTasks, bot.threadId, bot.mainThreadId, query, showAll || bulk.active);
+  const visibleTasks = orderedThreadList(visibleSidebarThreads(ownTasks, bot.threadId, query, projects, showAll || bulk.active, routineRuns, bot.mainThreadId, Number.POSITIVE_INFINITY)), mainTask = visibleTasks.find((task) => task.threadId === bot.mainThreadId), aside = archivedAside(ownTasks, bot.threadId, bot.mainThreadId, query, showAll || bulk.active);
   const visibleProjectIndex = (projectId: string) => visibleTasks.findIndex((task) => task !== mainTask && task.projectId === projectId);
   const folderRank = (projectId: string) => {
     const index = visibleProjectIndex(projectId);
@@ -501,7 +501,7 @@ export function BotThreadList({ bot, selected, drafting, query, pendingQueued, r
       selectMode={bulk.active} checked={selection.has(task.threadId)} onToggleSelect={bulk.toggle} />;
   };
   const ungroupedTasks = ownTasks.filter((task) => !aside.away(task) && !projects.some((project) => project.id === task.projectId));
-  const ungrouped = visibleSidebarThreads(ungroupedTasks, bot.threadId, query, [], showAll || bulk.active, routineRuns, bot.mainThreadId, ungroupedTasks.length > 10 ? 10 : 6)
+  const ungrouped = visibleSidebarThreads(ungroupedTasks, bot.threadId, query, [], showAll || bulk.active, routineRuns, bot.mainThreadId, Number.POSITIVE_INFINITY)
     .filter((task) => task !== mainTask);
   const shownRows = [...(mainTask ? [mainTask] : []), ...orderedProjects.filter((project) => query || bulk.active || !isCollapsed(project.id)).flatMap((project) => visibleTasks.filter((task) => task !== mainTask && task.projectId === project.id)), ...ungrouped]
     .map((task) => { const thread = currentTaskBot(bot, task.threadId); return { ...task, busy: thread.busy, activity: thread.activity }; });
@@ -600,7 +600,7 @@ export function BotThreadList({ bot, selected, drafting, query, pendingQueued, r
       <span role="status" className="sr-only">{reorderStatus}</span>
       {readError && <p role="alert" className="px-2.5 py-1 text-[12px] text-danger">{readError}</p>}
       <span role="status" className="sr-only">{readStatus}</span>
-      <UngroupedThreadList key={String(showAll)} botId={bot.id} tasks={ungrouped} activeId={selected && !drafting ? bot.threadId : undefined} heading={projects.length > 0} expanded={showAll || bulk.active || Boolean(query.trim())} renderThread={renderThread} />
+      <UngroupedThreadList key={String(showAll)} botId={bot.id} tasks={ungrouped} activeId={selected && !drafting ? bot.threadId : undefined} heading={projects.length > 0} expanded={true} renderThread={renderThread} />
       <HelperThreadGroup tasks={orderedThreadList(helpers)} renderThread={renderThread} /><ArchivedThreadGroup tasks={aside.archived} renderThread={renderThread} />
       <ThreadListFooter bulk={bulk} rows={shownRows} selected={selection} total={ownTasks.length} canShowAll={!query && !showAll && ownTasks.length > visibleTasks.length} canSelect={tasks.length > 1}
         onShowAll={() => setShowAll(true)} onShowFewer={showAll && !query && !bulk.active && visibleSidebarThreads(ownTasks, bot.threadId, query, projects, false, routineRuns, bot.mainThreadId).length < ownTasks.length ? () => setShowAll(false) : undefined} freshConversation onDelete={(threadIds) => deleteThreadsInBulk({ botId: bot.id }, threadIds, dispatch)}
@@ -679,7 +679,7 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
   const [creatingProject, setCreatingProject] = useState(false);
   const [threadsOpen, setThreadsOpen] = useSearchDisclosure(`bot:${bot.id}`, showThreads ? query : "", searchMatchesThreads(query, bot.tasks, bot.projects));
   useEffect(() => { if (reveal && showThreads) setThreadsOpen(true); }, [reveal, showThreads]);
-  const hasThreadList = !placed && ((bot.tasks?.filter((task) => !task.routineRunId).length ?? 1) > 1 || (bot.projects?.length ?? 0) > 0 || Boolean(query));
+  const hasThreadList = !placed && ((bot.tasks?.filter((task) => !task.routineRunId).length ?? 1) >= 1 || (bot.projects?.length ?? 0) > 0 || Boolean(query));
   const iconOnly = density === "icons";
   const expanded = showThreads && !iconOnly && threadsOpen && hasThreadList;
   useEffect(() => { if (iconOnly) setRenaming(false); }, [iconOnly]);
@@ -697,7 +697,7 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
     iconOnly
       ? railTile ? "h-[54px] justify-center" : "justify-center px-1 py-1.5"
       : simpleRow ? "gap-2.5 rounded-xl border p-2 md:h-[56px] md:py-0"
-        : cn("border", showThreads ? "gap-2 py-2" : "gap-3 py-2", showThreads ? "pl-6 pr-9 group-hover:pr-[5.75rem] group-focus-within:pr-[5.75rem] max-md:pr-9 touch:pr-[5.75rem]" : "pl-2.5 pr-9"),
+        : cn("border", showThreads ? "gap-2 py-2" : "gap-3 py-2", showThreads ? "pl-6 pr-9 group-hover:pr-16 group-focus-within:pr-16 max-md:pr-9 touch:pr-16" : "pl-2.5 pr-9"),
     !iconOnly && "max-md:rounded-2xl max-md:py-2.5",
     rowSelected
       ? cn(rowSelectedSurface, !iconOnly && "border-ink/[0.16]")
@@ -806,11 +806,21 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
   const onContextMenu = (event: React.MouseEvent) => {
     openBotContextMenu(onMenu, bot.id, event);
   };
+  const activateBotRow = () => {
+    if (simpleRow) {
+      if (selected) {
+        setOnlyThreadsUnfolded(unfoldedThreadBots().has(bot.id) ? null : bot.id);
+        return;
+      }
+      setOnlyThreadsUnfolded(bot.id);
+    }
+    openBotRow(dispatch, bot, showThreads, selected);
+  };
   const onSelect = (event: React.MouseEvent) => {
     if (renaming) return;
     const insideRenameInput = event.target instanceof HTMLInputElement;
     if (botListItemPointerIntent(event.type, insideRenameInput) === "select") {
-      openBotRow(dispatch, bot, showThreads, selected);
+      activateBotRow();
     }
   };
 
@@ -839,7 +849,7 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
           if (drag && stepKey(event)) { event.preventDefault(); drag.step(bot.id, stepKey(event)!); return; }
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            openBotRow(dispatch, bot, showThreads, selected);
+            activateBotRow();
           }
         }}
         onContextMenu={onContextMenu}
@@ -858,14 +868,12 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
         <span className={cn("pointer-events-none absolute size-2 rounded-full border border-panel bg-accent", railTile ? "right-1 top-1" : "bottom-1.5 right-1.5")} />
       )}
       {!renaming && !deleting && !iconOnly && !placed && <>
-        {showThreads && <button type="button" aria-label={t("task.newShort")} title={t("task.newShort")} onClick={() => { setThreadsOpen(true); dispatch({ type: "newTask", botId: bot.id }); }}
-          className="pointer-events-none absolute right-[3.75rem] top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded text-ink-secondary opacity-0 hover:bg-raised hover:text-ink group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 max-md:hidden touch:pointer-events-auto touch:opacity-70"><Plus size={16} /></button>}
         {showThreads && <button type="button" aria-label={t("folder.newNamed", { name: bot.name })} title={t("folder.new")} onClick={() => { setThreadsOpen(true); setCreatingProject(true); }}
           className="pointer-events-none absolute right-8 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded text-ink-secondary opacity-0 hover:bg-raised hover:text-ink group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 max-md:hidden touch:pointer-events-auto touch:opacity-70"><FolderPlus size={16} /></button>}
         <button type="button" data-bot-actions={bot.id} aria-label={t("sidebar.bot.actions", { name: bot.name })} title={t("sidebar.bot.actions", { name: bot.name })} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); onMenu({ botId: bot.id, x: rect.left, y: rect.bottom }); }}
           className={cn("absolute top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded text-ink-secondary hover:bg-raised hover:text-ink", simpleRow ? "end-[3px] top-1.5 size-6 translate-y-0 rounded-lg" : "right-1",
             selected && !simpleRow ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 max-md:pointer-events-auto max-md:opacity-70 touch:pointer-events-auto touch:opacity-70")}><MoreHorizontal size={16} /></button>
-      </>}{!renaming && !deleting && simpleRow && <ThreadFoldChevron bot={bot} dispatch={dispatch} />}
+      </>}{!renaming && !deleting && simpleRow && <ThreadFoldChevron bot={bot} />}
       {deleting && iconOnly && (
         <span className="pointer-events-none absolute bottom-1 right-1 rounded-full bg-card p-1 text-ink-secondary">
           <Loader2 size={12} className="animate-spin" />
@@ -936,6 +944,12 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
   useEffect(() => {
     if (density === "icons") setQuery("");
   }, [density]);
+
+  const selectedBotPresent = state.activeView === "chat" && Boolean(state.selectedId) && state.bots.some((b) => b.id === state.selectedId);
+  useEffect(() => {
+    if (advanced || density === "icons" || !selectedBotPresent || !state.selectedId) return;
+    setOnlyThreadsUnfolded(state.selectedId);
+  }, [advanced, density, selectedBotPresent, state.selectedId]);
 
   const toggleCollapsed = () => {
     setSidebarDensity(density === "icons" ? "comfortable" : "icons");
@@ -1027,7 +1041,18 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
   const viewerEmail = useViewerEmail();
   const welcoming = useWelcomingBot();
   const parts = partitionSidebarBots(botDrag.preview(matchingBots), { universalPins, viewerEmail, welcoming, searching: Boolean(q) });
-  const saved = simpleDesk ? withPrimaryTile(parts, myDefaultBot(state.bots, viewerEmail)?.id) : { ...parts, primary: null };
+  const primaryChief = parts.unsectionedChief ?? parts.pinnedBots.find((b) => b.chiefOfStaff && !b.section) ?? null;
+  const saved = simpleDesk
+    ? {
+        ...parts,
+        primary: null as Bot | null,
+        pinnedBots: [],
+        unsectionedChief: primaryChief,
+        sectionChiefs: [...parts.pinnedBots.filter((b) => b.id !== primaryChief?.id && b.chiefOfStaff && Boolean(b.section)), ...parts.sectionChiefs],
+        sectionedBots: [...parts.pinnedBots.filter((b) => b.id !== primaryChief?.id && !b.chiefOfStaff && Boolean(b.section)), ...parts.sectionedBots],
+        unsectionedBots: [...parts.pinnedBots.filter((b) => b.id !== primaryChief?.id && !b.section), ...parts.unsectionedBots],
+      }
+    : { ...parts, primary: null as Bot | null };
   // Rows keep their place while the app is in use: unread, work and a wait on the person show as marks on the row, never
   // as a move to the top or into an Unread list. Only a pin, a drag, Alt+Up/Down or a move to a department moves a row.
   const floats = () => false;

@@ -481,7 +481,7 @@ function registerIpc() {
       return false;
     }
   });
-  ipcMain.handle("updater:state", () => updater?.getState() ?? { status: "idle", automatic: true, installMode: "restart" });
+  ipcMain.handle("updater:state", () => updater?.getState() ?? { status: "idle", automatic: true, configured: false, installMode: "restart" });
   ipcMain.handle("updater:check", () => updater?.check({ background: false }));
   ipcMain.handle("updater:install", () => updater?.install());
   ipcMain.handle("updater:seen", () => updater?.seen());

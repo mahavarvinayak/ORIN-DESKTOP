@@ -5,6 +5,12 @@ import type { UpdaterState } from "@/types/ogb";
 
 export type { UpdaterState };
 
+export const UPDATES_DISABLED_MESSAGE = "Automatic updates aren't enabled in this build";
+
+export function updaterConfigured(state: UpdaterState | null | undefined): boolean {
+  return Boolean(state && state.configured !== false && state.messageCode !== "unavailable");
+}
+
 export function useUpdaterState(): UpdaterState | null {
   const [state, setState] = useState<UpdaterState | null>(null);
   useEffect(() => window.ogb?.updater?.onState(setState), []);
@@ -26,6 +32,7 @@ const UPDATE_TEXT: Record<NonNullable<UpdaterState["messageCode"]>, LocaleKey> =
 
 export function updaterMessage(state: UpdaterState | null | undefined, { restart = true } = {}): string | undefined {
   if (!state) return undefined;
+  if (state.configured === false || state.messageCode === "unavailable") return UPDATES_DISABLED_MESSAGE;
   const code = state.messageCode && Object.hasOwn(UPDATE_TEXT, state.messageCode) ? UPDATE_TEXT[state.messageCode] : undefined;
   const key = state.messageKey?.startsWith("native.update.") && Object.hasOwn(en, state.messageKey) ? state.messageKey : undefined;
   if (key && activeLocale() === "en") return state.message;

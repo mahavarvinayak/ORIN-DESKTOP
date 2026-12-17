@@ -1,13 +1,13 @@
 import { useLayoutEffect, useRef, useState, type Dispatch, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { ChevronRight, Clock3, Loader2, Pin, Plus, X } from "lucide-react";
+import { ChevronRight, Clock3, Loader2, Pin, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { nextRename } from "@/lib/rename";
 import { localizedTaskTitle } from "@/lib/task-title";
-import { setThreadsUnfolded, useThreadsUnfolded } from "@/lib/thread-fold-preferences";
+import { setOnlyThreadsUnfolded, setThreadsUnfolded, useThreadsUnfolded } from "@/lib/thread-fold-preferences";
 import { useThreadsChosenOn } from "@/lib/thread-preferences";
 import type { Action, AppState, Bot } from "@/state/store";
-import { botOpensTo } from "@/state/thread-navigation";
+import { botOpensTo, openBotThread } from "@/state/thread-navigation";
 import { canUnfold, openThreadPinned, threadLabels, type LabelRow } from "./sidebar-thread-labels";
 import { isWorking } from "./SidebarThreadRow";
 import { openBotSettings } from "./bot-panel/panel-link";
@@ -26,24 +26,20 @@ const STAGGER_MS = 25;
 const STAGGER_STEPS = 3;
 const YIELDS = "group-hover/label:[mask-image:linear-gradient(to_left,transparent_20px,black_36px)] rtl:group-hover/label:[mask-image:linear-gradient(to_right,transparent_20px,black_36px)]";
 
-type FoldBot = Pick<Bot, "id" | "name" | "tasks">;
-type FillBot = FoldBot & Pick<Bot, "threadId" | "switchingTo">;
+type FoldBot = Pick<Bot, "id" | "name" | "tasks" | "mainThreadId" | "threadId">;
+type FillBot = FoldBot & Pick<Bot, "switchingTo">;
 
 export const threadLabelsId = (botId: string) => `thread-labels-${botId}`;
 
-/** Simple mode's chevron on a bot row: unfolds the bot's threads under it. A bot with one thread, or every bot row while
- * threads in the sidebar are on, gets New thread here. */
-export function ThreadFoldChevron({ bot, dispatch }: { bot: FoldBot; dispatch: Dispatch<Action> }) {
+/** Simple mode's chevron on a bot row: toggles the bot's accordion chat list underneath it. */
+export function ThreadFoldChevron({ bot }: { bot: FoldBot }) {
   const unfolded = useThreadsUnfolded(bot.id);
   const listed = useThreadsChosenOn();
-  if (listed || !canUnfold(bot)) {
-    return <button type="button" data-bot-new-thread={bot.id} aria-label={t("task.newShort")} title={t("task.newShort")}
-      onClick={() => dispatch({ type: "newTask", botId: bot.id })} className={SLOT}><Plus size={14} /></button>;
-  }
+  if (listed || !canUnfold(bot)) return null;
   const label = t(unfolded ? "task.collapseNamed" : "task.expandNamed", { name: bot.name });
   return (
     <button type="button" data-bot-threads-fold={bot.id} aria-expanded={unfolded} aria-controls={unfolded ? threadLabelsId(bot.id) : undefined}
-      aria-label={label} title={label} onClick={() => setThreadsUnfolded(bot.id, !unfolded)}
+      aria-label={label} title={label} onClick={() => setOnlyThreadsUnfolded(unfolded ? null : bot.id)}
       className={cn(FOLD_SLOT, unfolded && "pointer-events-auto opacity-100")}>
       <ChevronRight size={14} aria-hidden="true" className={cn("transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none rtl:-scale-x-100", unfolded && "rotate-90 rtl:-rotate-90")} />
     </button>
@@ -102,7 +98,7 @@ export function SidebarThreadLabels({ bot, selected, drafting = false, rowThread
 
   const items = () => Array.from(tree.current?.querySelectorAll<HTMLElement>("[role=treeitem]") ?? []);
   const focusItem = (index: number) => { setFocusAt(index); items()[index]?.focus(); };
-  const open = (threadId: string) => dispatch({ type: "switchTask", botId: bot.id, threadId });
+  const open = (threadId: string) => openBotThread(dispatch, bot, threadId, false);
   const openPanel = () => openBotSettings(dispatch, "overview", { botId: bot.id, page: "threads" });
   const hideable = (row: LabelRow) => !row.main && !row.task.sharedChat && !isWorking(row.task);
   const hide = (row: LabelRow) => {

@@ -4,6 +4,7 @@ import { Search, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { useStoreDispatch, useStoreSelector } from "@/state/store-select";
 import { useIsTopLayer } from "../Layer";
+import { SettingsLook } from "../SettingsPrimitives";
 import {
   SETTINGS_PAGES,
   fullContext,
@@ -52,8 +53,10 @@ export function SettingsWindow() {
         if (e.target === e.currentTarget) close();
       }}
     >
+      <SettingsLook.Provider value={true}>
       <div
         ref={dialogRef}
+        data-settings-look="simple"
         role="dialog"
         aria-modal="true"
         aria-label="ORIN Settings"
@@ -121,6 +124,7 @@ export function SettingsWindow() {
           </div>
         </div>
       </div>
+      </SettingsLook.Provider>
     </div>
   );
 }

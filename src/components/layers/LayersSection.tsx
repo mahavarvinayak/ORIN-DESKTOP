@@ -16,6 +16,29 @@ import { SettingRow, SettingsEmptyRow, SettingsGroup, SettingsRows, SettingsTag,
 
 type Busy = "toggle" | "provision" | "uninstall";
 
+export const HIDDEN_UI_LAYER_IDS: ReadonlySet<string> = new Set(["aiosmtplib", "imap-tools"]);
+
+export function isLayerVisibleInSettings(layer: Pick<LayerRow, "id">): boolean {
+  return !HIDDEN_UI_LAYER_IDS.has(layer.id);
+}
+
+export function formatLayerVersion(version: string): string {
+  return version.replace(/-omb(?:\.[0-9A-Za-z.-]+)?$/iu, "");
+}
+
+const LAYER_KIND_LABEL: Record<string, string> = {
+  "skill-pack": "Skill pack",
+  engine: "Engine",
+  runtime: "Runtime",
+  mcp: "Integration",
+};
+
+export function formatLayerKind(kind: string): string {
+  const mapped = LAYER_KIND_LABEL[kind.toLowerCase()];
+  if (mapped) return mapped;
+  return kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : kind;
+}
+
 const HEALTH_LABEL: Record<LayerHealth, LocaleKey> = {
   ready: "settings.layers.health.ready",
   degraded: "settings.layers.health.degraded",
@@ -144,7 +167,7 @@ export function LayersSection() {
       <SettingRow
         key={layer.id}
         title={layer.name}
-        subtitle={`${layer.kind} · ${layer.version}`}
+        subtitle={`${formatLayerKind(layer.kind)} · ${formatLayerVersion(layer.version)}`}
         message={error
           ? <span role="alert" className="text-danger">{t("settings.layers.error.action", { name: layer.name, message: error })}</span>
           : provisioned
@@ -172,6 +195,8 @@ export function LayersSection() {
     );
   };
 
+  const visibleLayers = layers?.filter(isLayerVisibleInSettings) ?? null;
+
   return (
     <SettingsGroup label={t("settings.layers.group")} description={t("settings.layers.description")} block="layers">
       <SettingsRows>
@@ -187,10 +212,10 @@ export function LayersSection() {
             </button>
           </div>
         )}
-        {layers?.length === 0 && loadError === null && (
+        {visibleLayers?.length === 0 && loadError === null && (
           <SettingsEmptyRow>{t("settings.layers.empty")}</SettingsEmptyRow>
         )}
-        {layers?.map(row)}
+        {visibleLayers?.map(row)}
       </SettingsRows>
       <ConfirmDialog
         open={confirmingLayer !== undefined}

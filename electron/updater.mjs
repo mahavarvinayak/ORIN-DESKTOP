@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 
+export const UPDATES_DISABLED_MESSAGE = "Automatic updates aren't enabled in this build";
+
 export function normalizeFeedUrl(raw) {
   const trimmed = String(raw ?? "").trim();
   if (!trimmed) return null;
@@ -93,16 +95,24 @@ export function createDesktopUpdater({
     } catch {}
   };
 
+  const hasConfiguredFeed = () => {
+    if (normalizeFeedUrl(env.ORIN_UPDATE_URL)) return true;
+    const appUpdateYml = path.join(process.resourcesPath ?? "", "app-update.yml");
+    return Boolean(app?.isPackaged && fs.existsSync(appUpdateYml));
+  };
+
   let automatic = readAutomatic();
-  let state = { status: "idle", automatic, installMode: "restart" };
+  let configured = hasConfiguredFeed();
+  let state = configured
+    ? { status: "idle", automatic, configured: true, installMode: "restart" }
+    : { status: "idle", automatic, configured: false, message: UPDATES_DISABLED_MESSAGE, installMode: "restart" };
   let autoUpdater = null;
-  let configured = false;
   let silentCheck = false;
   let initDone = false;
   let bgTimer = null;
 
   const emit = (next) => {
-    state = { ...next, automatic, installMode: "restart" };
+    state = { ...next, automatic, configured, installMode: "restart" };
     try {
       const win = getWindow?.();
       if (win && !win.isDestroyed()) {
@@ -119,12 +129,14 @@ export function createDesktopUpdater({
     const hasPackagedFeed = Boolean(app?.isPackaged && fs.existsSync(appUpdateYml));
     if (!explicitUrl && !hasPackagedFeed) {
       configured = false;
+      state = { status: "idle", automatic, configured: false, message: UPDATES_DISABLED_MESSAGE, installMode: "restart" };
       log("updater: disabled (no ORIN_UPDATE_URL or app-update.yml configured)");
       return false;
     }
     const mod = loadUpdaterModule(updaterModulePath);
     if (!mod?.autoUpdater) {
       configured = false;
+      state = { status: "idle", automatic, configured: false, message: UPDATES_DISABLED_MESSAGE, installMode: "restart" };
       log("updater: electron-updater module not available in this build");
       return false;
     }
@@ -201,10 +213,8 @@ export function createDesktopUpdater({
     if (!ensureInit() || !autoUpdater) {
       if (!background) {
         emit({
-          status: "error",
-          messageCode: "unavailable",
-          message: "Automatic updates are not configured for this build yet.",
-          retryable: false,
+          status: "idle",
+          message: UPDATES_DISABLED_MESSAGE,
         });
       }
       return;

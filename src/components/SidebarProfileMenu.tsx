@@ -13,14 +13,12 @@ import {
   MessageSquare,
   Sparkles,
   FolderTree,
-  Hamburger,
   RefreshCw,
   Rocket,
   Settings as SettingsIcon,
   UserPlus,
   UserRound,
   UsersRound,
-  Zap,
 } from "lucide-react";
 
 import { accountMenuItems, AccountsSheet, useAccounts } from "./AccountMenu";
@@ -30,12 +28,11 @@ import { AboutDialog } from "./lazy-views";
 import type { WorkspacePlace } from "./SidebarFooter";
 import { railShown, usePlaces } from "@/lib/places";
 import { useAdvancedMode } from "@/lib/interface-mode";
-import { useAutomationsNeedYou } from "./SidebarFooterNav";
 import { SidebarPopoverMenu, type SidebarMenuItem } from "./SidebarPopoverMenu";
 import { api, type AppSettingsSection } from "@/state/store";
 import { sameFields, useStoreDispatch, useStoreSelector } from "@/state/store-select";
 import { serverCheckPhase, serverUpdateRow, type ServerUpdateCheck, type ServerUpdatePhase } from "@/lib/server-update";
-import { updaterMessage, useUpdaterState, type UpdaterState } from "@/lib/updater";
+import { UPDATES_DISABLED_MESSAGE, updaterConfigured, updaterMessage, useUpdaterState, type UpdaterState } from "@/lib/updater";
 import { productName } from "../lib/brand";
 import { cn } from "@/lib/cn";
 import { activeLocale, t } from "@/lib/i18n";
@@ -43,7 +40,6 @@ import { profileInitials, profileLabel } from "@/lib/profile-name";
 import { useTeamPeople } from "@/state/team-people";
 import { FEEDBACK_URL, HELP_CENTER_URL, RELEASES_URL, appVersion, openExternalLink } from "@/lib/app-links";
 import { shortcutLabel } from "./ShortcutHint";
-import { useFeature } from "@/lib/use-feature";
 import { profileForSession, readSessionState, type SessionState } from "@/lib/session";
 
 export { profileInitials, profileLabel };
@@ -58,12 +54,14 @@ export function openOnboarding(): void {
 export type UpdatePhase =
   | UpdaterState["status"]
   | "up-to-date"
+  | "unconfigured"
   // only a self-hosted server's check reports a release it cannot install itself
   | "available"
   // or that it already runs a newer version than this page
   | "reload";
 
 export function updatePhase(state: UpdaterState | null, upToDate: boolean): UpdatePhase {
+  if (state && !updaterConfigured(state)) return "unconfigured";
   const status = state?.status ?? "idle";
   if (status !== "idle") return status;
   return upToDate ? "up-to-date" : "idle";
@@ -98,6 +96,8 @@ export function updateLabel(phase: UpdatePhase, state: UpdaterState | null): str
       return updaterMessage(state)?.trim() || t("sidebar.update.failed");
     case "up-to-date":
       return t("sidebar.update.upToDate");
+    case "unconfigured":
+      return UPDATES_DISABLED_MESSAGE;
     default:
       return t("sidebar.update.check");
   }
@@ -111,6 +111,7 @@ function UpdateIcon({ phase, pending, size = 18 }: { phase: UpdatePhase; pending
   if (updateBusy(phase, pending)) return <Loader2 size={size} className="animate-spin" />;
   if (phase === "up-to-date") return <Check size={size} />;
   if (phase === "downloaded") return <ArrowDownToLine size={size} />;
+  if (phase === "unconfigured") return <Info size={size} />;
   return <RefreshCw size={size} />;
 }
 
@@ -119,7 +120,7 @@ export function updateHasButton(phase: UpdatePhase): boolean {
 }
 
 export function updateNoteworthy(phase: UpdatePhase, pending = false): boolean {
-  return pending || (phase !== "idle" && phase !== "up-to-date" && phase !== "checking");
+  return pending || (phase !== "idle" && phase !== "up-to-date" && phase !== "checking" && phase !== "unconfigured");
 }
 
 interface UpdateEntry {
@@ -129,14 +130,15 @@ interface UpdateEntry {
   label: string;
   source?: "desktop" | "server";
   installMode?: string;
+  retryable?: boolean;
 }
 
-/** The update a Simple account menu raises to its top row: one waiting to be installed, or one that failed. */
-export function simpleUpdateTop(entry: Pick<UpdateEntry, "phase" | "source" | "installMode"> | null): { label: string; action: string } | null {
+/** The update a Simple account menu raises to its top row: one waiting to be installed, or a retryable failure. */
+export function simpleUpdateTop(entry: Pick<UpdateEntry, "phase" | "source" | "installMode" | "retryable"> | null): { label: string; action: string } | null {
   const ready = () => t("sidebar.update.readyShort");
   if (entry?.source === "desktop") {
     if (entry.phase === "downloaded") return { label: ready(), action: t(entry.installMode === "handoff" ? "sidebar.update.installAction" : "sidebar.update.restartAction") };
-    if (entry.phase === "error") return { label: t("sidebar.update.failedShort"), action: t("sidebar.update.retryAction") };
+    if (entry.phase === "error" && entry.retryable !== false) return { label: t("sidebar.update.failedShort"), action: t("sidebar.update.retryAction") };
   }
   if (entry?.source === "server") {
     if (entry.phase === "available") return { label: ready(), action: t("sidebar.update.installAction") };
@@ -171,15 +173,17 @@ export function useUpdateItem(): UpdateEntry | null {
     label,
     source: "desktop",
     installMode: state.installMode,
+    retryable: state.retryable,
     item: {
       key: "update",
       label,
       icon: <UpdateIcon phase={phase} pending={pending} />,
-      disabled: updateBusy(phase, pending) || state?.retryable === false,
+      disabled: updateBusy(phase, pending) || phase === "unconfigured" || state?.retryable === false,
       keepOpen: true,
       attention: phase === "downloaded" || phase === "error",
       attentionTone: phase === "error" ? "danger" : "accent",
       onSelect: () => {
+        if (phase === "unconfigured") return;
         if (phase === "downloaded") {
           setPending(true);
           return void updater.install();
@@ -233,10 +237,10 @@ export function useServerUpdateItem(enabled: boolean): UpdateEntry | null {
   };
 }
 
-export function toolMenuItems({ activeView, automationsNeedYou, onAutomations, onTeamMap, onCreateTeam, onPublishedApps, onSkillBurgers, onTeamFiles, archived }: {
+export function toolMenuItems({ activeView, onTeamMap, onCreateTeam, onTeamFiles, archived }: {
   activeView: string;
-  automationsNeedYou: boolean;
-  onAutomations: () => void;
+  automationsNeedYou?: boolean;
+  onAutomations?: () => void;
   /** set only on a team */
   onTeamMap?: () => void;
   /** set only where someone with no team may start one */
@@ -248,11 +252,8 @@ export function toolMenuItems({ activeView, automationsNeedYou, onAutomations, o
   archived?: ArchivedBots;
 }): SidebarMenuItem[] {
   return [
-    { key: "automations", label: t("sidebar.nav.automations"), icon: <Zap size={16} />, active: activeView === "routines", attention: automationsNeedYou, onSelect: onAutomations },
     ...(onTeamMap ? [{ key: "team-map", label: t("sidebar.nav.teamMap"), icon: <UsersRound size={16} />, active: activeView === "team-map", onSelect: onTeamMap }] : []),
     ...(onCreateTeam ? [{ key: "create-team", label: t("sidebar.menu.createTeam"), icon: <UserPlus size={16} />, onSelect: onCreateTeam }] : []),
-    ...(onPublishedApps ? [{ key: "published-apps", label: t("sidebar.nav.publishedApps"), icon: <Rocket size={16} />, active: activeView === "published-apps", onSelect: onPublishedApps }] : []),
-    ...(onSkillBurgers ? [{ key: "skill-burgers", label: t("skillBurger.list.title"), icon: <Hamburger size={16} />, active: activeView === "skill-burgers", onSelect: onSkillBurgers }] : []),
     ...(onTeamFiles ? [{ key: "team-files", label: t("sidebar.nav.teamFiles"), icon: <FolderTree size={16} />, active: activeView === "team-files", onSelect: onTeamFiles }] : []),
     ...(archived?.count ? [{ key: "archived", label: t("sidebar.archived.title"), icon: <Archive size={16} />, value: String(archived.count), onSelect: archived.open }] : []),
   ];
@@ -437,7 +438,7 @@ export interface SimpleAccount {
 }
 
 export function useSimpleAccount(place: WorkspacePlace, archived?: ArchivedBots): SimpleAccount {
-  return { place, automationsNeedYou: useAutomationsNeedYou(), archived };
+  return { place, automationsNeedYou: false, archived };
 }
 
 export function useSessionState(): SessionState | null {
@@ -496,9 +497,8 @@ export function SidebarProfileMenu({ iconOnly = false, rail = false, circle = fa
   const dispatch = useStoreDispatch();
   const simple = account !== undefined;
   const [, setMenuOpen] = useState(false);
-  const advancedMode = useAdvancedMode(), skillBurger = useFeature("skillBurger");
+  const advancedMode = useAdvancedMode();
   const teamRole = useTeamPeople()?.me?.role;
-  const automationsNeedYou = useAutomationsNeedYou();
   const place = useSettingsPlace();
   const update = useUpdateEntry(cloudHome);
   const session = useSessionState();
@@ -531,13 +531,9 @@ export function SidebarProfileMenu({ iconOnly = false, rail = false, circle = fa
     accounts: accountMenuItems(accounts),
     ...(account || (circle && !advancedMode) ? { simple: {
       tools: toolMenuItems({
-        activeView: activeView,
-        automationsNeedYou: account?.automationsNeedYou ?? automationsNeedYou,
-        onAutomations: () => dispatch({ type: "showRoutines", view: "list" }),
+        activeView,
         onTeamMap: () => dispatch({ type: "showTeamMap" }),
         onCreateTeam: undefined,
-        onPublishedApps: () => dispatch({ type: "showPublishedApps" }),
-        onSkillBurgers: skillBurger ? () => dispatch({ type: "showSkillBurgers" }) : undefined,
         onTeamFiles: hasTeam ? () => dispatch({ type: "showTeamFiles" }) : undefined,
         archived: account?.archived,
       }),
@@ -549,7 +545,7 @@ export function SidebarProfileMenu({ iconOnly = false, rail = false, circle = fa
     sidebarShortcuts,
   });
   const noteworthy = update && updateNoteworthy(update.phase, update.pending) && !updateHasButton(update.phase);
-  const needsYou = account?.automationsNeedYou === true;
+  const needsYou = false;
   const initials = profileInitials(profile);
   const nameless = simple && initials === "?" ? <UserRound size={16} aria-hidden /> : undefined;
   const label = accountLabel(name, { automationsNeedYou: needsYou, update: simple && noteworthy && update ? update.label : null });

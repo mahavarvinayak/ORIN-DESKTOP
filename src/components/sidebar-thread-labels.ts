@@ -6,7 +6,6 @@ import { isArchived, isSnoozed, isWorking, orderedThreadList, threadRecency } fr
 export const ACTIVE_DAYS = 7;
 export const ACTIVE_LIMIT = 4;
 export const RUNNING_LIMIT = 3;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type LabelStatus = "waiting" | "working" | "teammate" | "queued" | "unread" | null;
 export type LabelTask = Task & { queued?: boolean };
@@ -19,15 +18,20 @@ type LabelBot = Pick<Bot, "threadId"> & Partial<Pick<Bot, "mainThreadId" | "task
 export const ownThread = (task: Pick<Task, "routineRunId" | "openedBy">): boolean => !task.routineRunId && !task.openedBy;
 
 /** The threads a bot unfolds to: the person's own open ones, and its main thread whoever opened it and whatever its state. */
-const ownOpen = (bot: Pick<LabelBot, "tasks" | "mainThreadId">) => (bot.tasks ?? []).filter((task) => task.threadId === bot.mainThreadId || (ownThread(task) && !isArchived(task) && !isSnoozed(task)));
+const ownOpen = (bot: Pick<LabelBot, "tasks" | "mainThreadId"> & Partial<Pick<LabelBot, "threadId">>): Task[] => {
+  const tasks = bot.tasks ?? [];
+  const filtered = tasks.filter((task) => task.threadId === bot.mainThreadId || (ownThread(task) && !isArchived(task) && !isSnoozed(task)));
+  if (filtered.length > 0 || tasks.length > 0 || !bot.threadId) return filtered;
+  return [{ threadId: bot.threadId, title: "", createdAt: 0 } as Task];
+};
 
-/** Only a bot with more than one thread of the person's own has anything to unfold. */
-export const canUnfold = (bot: Pick<LabelBot, "tasks" | "mainThreadId">): boolean => ownOpen(bot).length > 1;
+/** Any bot with at least one open thread can unfold its chat list underneath it. */
+export const canUnfold = (bot: Pick<LabelBot, "tasks" | "mainThreadId"> & Partial<Pick<LabelBot, "threadId">>): boolean => ownOpen(bot).length >= 1;
 
-/** A bot whose only open thread is the pinned one lists none: its row is that thread. */
+/** Pinned open threads appear first under the bot row. */
 export function pinnedThreads(bot: Pick<LabelBot, "tasks" | "mainThreadId">): Task[] {
   const pinned = (bot.tasks ?? []).filter((task) => task.pinned === true && !task.routineRunId && !isArchived(task) && !isSnoozed(task));
-  if (!pinned.length || new Set([...ownOpen(bot), ...pinned].map((task) => task.threadId)).size < 2) return [];
+  if (!pinned.length) return [];
   return orderedThreadList(pinned);
 }
 
@@ -64,7 +68,7 @@ function capRunning(tasks: LabelTask[]): { kept: LabelTask[]; runningMore: numbe
 export function threadLabels(
   bot: LabelBot,
   queued: Record<string, unknown[]>,
-  { unfolded, current, rowThreadId, now }: { unfolded: boolean; current?: string; rowThreadId: string; now: number },
+  { unfolded, current, rowThreadId }: { unfolded: boolean; current?: string; rowThreadId: string; now: number },
 ): ThreadLabels {
   const main = botOpensTo(bot, false);
   const attention: LabelTask[] = [...sidebarBotActivityTasks(bot as Bot, queued), ...runningRoutineRuns(bot as Bot)];
@@ -77,14 +81,10 @@ export function threadLabels(
     return { rows: [...pins, ...kept].map(row), more: 0, runningMore };
   }
   const own = ownOpen(bot).map((task) => ({ ...task, queued: Boolean(queued[task.threadId]?.length) }));
-  const recent = (task: LabelTask) => now - threadRecency(task) < ACTIVE_DAYS * DAY_MS;
-  const anchored = (task: LabelTask) => task.threadId === current || task.threadId === bot.mainThreadId;
-  const active = own.filter((task) => unpinned(task) && (anchored(task) || labelStatus(task) !== null || recent(task)))
+  const unpinnedOwn = own
+    .filter(unpinned)
     .sort((a, b) => Number(b.threadId === bot.mainThreadId) - Number(a.threadId === bot.mainThreadId) || threadRecency(b) - threadRecency(a));
-  const others = active.filter((task) => !anchored(task)).slice(0, Math.max(0, ACTIVE_LIMIT - active.filter(anchored).length));
-  const shown = active.filter((task) => anchored(task) || others.includes(task));
-  const listed = new Set(shown.map((task) => task.threadId));
-  const { kept, runningMore } = capRunning([...shown, ...attention.filter((task) => !listed.has(task.threadId) && unpinned(task))]);
-  const rows = new Set([...pinIds, ...kept.map((task) => task.threadId)]);
-  return { rows: [...pins, ...kept].map(row), more: own.filter((task) => !rows.has(task.threadId)).length, runningMore };
+  const listed = new Set(unpinnedOwn.map((task) => task.threadId));
+  const { kept: keptAttention, runningMore } = capRunning(attention.filter((task) => !listed.has(task.threadId) && unpinned(task)));
+  return { rows: [...pins, ...unpinnedOwn, ...keptAttention].map(row), more: 0, runningMore };
 }

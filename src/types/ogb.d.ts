@@ -659,6 +659,8 @@ export interface UpdaterState {
   /** Fixed native.update.* wording beside its English fallback, including elevated-install details. */
   messageKey?: string;
   messageParams?: Record<string, string>;
+  /** false when this build has no release feed configured (no ORIN_UPDATE_URL or packaged app-update.yml) */
+  configured?: boolean;
   /** native work may still be running; recovery requires an app restart */
   retryable?: boolean;
   /**

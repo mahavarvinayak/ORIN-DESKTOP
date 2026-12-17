@@ -103,7 +103,7 @@ export function usbPhoneTakeoverEnabled(config: FeatureFlagConfig | null | undef
 }
 
 export function skillBurgerEnabled(config: FeatureFlagConfig | null | undefined): boolean {
-  return config?.features?.skillBurger !== false;
+  return config?.features?.skillBurger === true;
 }
 
 /** Cloud and Team offers and sponsored cards. On unless the place switched them off. */
