@@ -1,4 +1,4 @@
-import { useContext, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { CheckCircle2, ChevronDown, ChevronRight, KeyRound, Loader2, Plus, RefreshCw, Search } from "lucide-react";
 
 import {
@@ -9,7 +9,9 @@ import {
   type AiProviderPreset,
 } from "../../shared/ai-provider-presets";
 import { cn } from "@/lib/cn";
+import { addedServers, isLoopbackEndpoint, nextKeyDisplayName, sameEndpointUrl } from "@/lib/openai-compat-endpoints";
 import { serverFetch } from "@/lib/relay-server";
+import type { InstanceInfo } from "@/state/store";
 import { StoreContext, StoreSourceContext } from "@/state/store-context";
 import { PresetProviderMark, providerPresetForId } from "./ProviderIcons";
 
@@ -39,6 +41,9 @@ const CUSTOM_PRESET: AiProviderPreset =
 
 const DEFAULT_PRESET: AiProviderPreset = AI_PROVIDER_PRESETS[0] ?? CUSTOM_PRESET;
 
+const EMPTY_INSTANCES: readonly InstanceInfo[] = [];
+const noopSubscribe = () => () => {};
+
 function matchesCategory(preset: AiProviderPreset, tab: CategoryTab): boolean {
   if (tab === "all") return true;
   return preset.categories.includes(tab as AiProviderCategory);
@@ -54,11 +59,31 @@ export function UniversalApiConnectCard({
   const storeSource = useContext(StoreSourceContext);
   const storeValue = useContext(StoreContext);
   const refreshInstances = storeSource?.refreshInstances ?? storeValue?.refreshInstances;
+  const subscribe = useCallback(
+    (listener: () => void) => (storeSource ? storeSource.subscribe(listener) : noopSubscribe()),
+    [storeSource],
+  );
+  const getInstancesSnapshot = useCallback(
+    () => storeSource?.getState().instances ?? storeValue?.state.instances ?? EMPTY_INSTANCES,
+    [storeSource, storeValue],
+  );
+  const allInstances = useSyncExternalStore(subscribe, getInstancesSnapshot, () => EMPTY_INSTANCES);
+  const [sessionAdded, setSessionAdded] = useState<Array<{ displayName: string; url: string }>>([]);
+  const existingServers = useMemo(() => {
+    const saved = addedServers(allInstances);
+    if (sessionAdded.length === 0) return saved;
+    const savedNames = new Set(saved.map((s) => s.displayName.trim().toLowerCase()));
+    const extras = sessionAdded
+      .filter((entry) => !savedNames.has(entry.displayName.trim().toLowerCase()))
+      .map((entry) => ({ displayName: entry.displayName, url: entry.url }));
+    return [...saved, ...extras];
+  }, [allInstances, sessionAdded]);
+  const existingNames = useMemo(() => existingServers.map((s) => s.displayName), [existingServers]);
 
   const [category, setCategory] = useState<CategoryTab>("popular");
   const [search, setSearch] = useState("");
   const [presetId, setPresetId] = useState<string>(DEFAULT_PRESET.id);
-  const [displayName, setDisplayName] = useState<string>(DEFAULT_PRESET.label);
+  const [customLabel, setCustomLabel] = useState<string | null>(null);
   const [templateValue, setTemplateValue] = useState("");
   const [customUrl, setCustomUrl] = useState("");
   const [urlOverride, setUrlOverride] = useState<string | null>(null);
@@ -106,6 +131,21 @@ export function UniversalApiConnectCard({
     return resolvePresetBaseUrl(activePreset, templateValue);
   }, [activePreset, customUrl, isCustom, templateValue, urlOverride]);
 
+  const matchingCount = useMemo(() => {
+    if (activePreset.local || !effectiveUrl || isLoopbackEndpoint(effectiveUrl)) return 0;
+    return existingServers.filter((server) => sameEndpointUrl(server.url, effectiveUrl)).length;
+  }, [activePreset.local, effectiveUrl, existingServers]);
+
+  const autoDisplayName = useMemo(() => {
+    const base = isCustom ? "Custom API" : activePreset.label;
+    return activePreset.local ? base : nextKeyDisplayName(base, existingNames, matchingCount > 0);
+  }, [activePreset.label, activePreset.local, existingNames, isCustom, matchingCount]);
+  const displayName = customLabel ?? autoDisplayName;
+  const duplicateLabel = useMemo(() => {
+    const clean = displayName.trim().toLowerCase();
+    return Boolean(clean && existingNames.some((existing) => existing.trim().toLowerCase() === clean));
+  }, [displayName, existingNames]);
+
   const rawUrlInput = isCustom ? customUrl : (urlOverride ?? (activePreset.templateField ? resolvePresetBaseUrl(activePreset, templateValue) || activePreset.baseUrl : normalizeOpenAiCompatBaseUrl(activePreset.baseUrl)));
 
   const filteredModels = useMemo(() => {
@@ -120,7 +160,7 @@ export function UniversalApiConnectCard({
     fetchSeq.current += 1;
     lastAutoFetchSig.current = "";
     setPresetId(preset.id);
-    setDisplayName(preset.id === "custom" ? "Custom API" : preset.label);
+    setCustomLabel(null);
     setTemplateValue("");
     setUrlOverride(null);
     setShowUrlField(preset.id === "custom");
@@ -273,6 +313,10 @@ export function UniversalApiConnectCard({
         return;
       }
       setApiKey("");
+      setCustomLabel(null);
+      if (!storeSource && !storeValue) {
+        setSessionAdded((prev) => [...prev, { displayName: trimmedName, url: effectiveUrl }]);
+      }
       lastAutoFetchSig.current = "";
       setSuccess(`Connected ${trimmedName}${trimmedModel ? ` (${trimmedModel})` : ""}.`);
       await refreshInstances?.().catch(() => {});
@@ -549,12 +593,25 @@ export function UniversalApiConnectCard({
             <input
               type="text"
               value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
+              onChange={(e) => setCustomLabel(e.target.value)}
               placeholder="e.g. NVIDIA NIM, Work OpenAI"
+              aria-label="Label in ORIN"
               maxLength={80}
               disabled={busy}
               className={fieldClass}
             />
+            {matchingCount > 0 && (
+              <p className="mt-1 text-[11px] leading-4 text-ink-tertiary">
+                {matchingCount === 1
+                  ? `1 ${isCustom ? "key for this URL" : `${activePreset.label} key`} already connected — give each key its own label to assign different bots.`
+                  : `${matchingCount} ${isCustom ? "keys for this URL" : `${activePreset.label} keys`} already connected — give each key its own label to assign different bots.`}
+              </p>
+            )}
+            {duplicateLabel && (
+              <p className="mt-0.5 text-[11px] leading-4 text-warning">
+                Another connection already uses this label.
+              </p>
+            )}
           </div>
         </div>
 

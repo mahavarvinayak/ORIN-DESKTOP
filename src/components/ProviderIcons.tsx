@@ -185,16 +185,6 @@ function ApiEndpointMark({ size = 16, className }: IconProps) {
   );
 }
 
-function LocalServerMark({ size = 16, className }: IconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={cn("text-ink-secondary", className)} aria-hidden="true">
-      <rect x="3" y="4" width="18" height="6" rx="1.5" />
-      <rect x="3" y="14" width="18" height="6" rx="1.5" />
-      <circle cx="7" cy="7" r="0.75" fill="currentColor" stroke="none" />
-      <circle cx="7" cy="17" r="0.75" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
 
 const PRESET_ID_ALIASES: Readonly<Record<string, ProviderIconPreset>> = {
   "qwen-intl": "qwen",
@@ -234,18 +224,41 @@ const NAME_KEYWORD_PRESETS: ReadonlyArray<[RegExp, ProviderIconPreset]> = [
   [/\bopenrouter\b/, "openrouter"],
   [/\b(gemini|google ai)\b/, "google"],
   [/\b(anthropic|claude)\b/, "anthropic"],
+  [/\bnvidia\b/, "nvidia"],
+  [/\bgroq\b/, "groq"],
   [/\bdeepseek\b/, "deepseek"],
   [/\bmistral\b/, "mistral"],
   [/\b(xai|x\.ai|grok)\b/, "xai"],
+  [/\b(perplexity|pplx)\b/, "perplexity"],
+  [/\bcerebras\b/, "cerebras"],
+  [/\btogether\b/, "together"],
+  [/\bfireworks\b/, "fireworks"],
+  [/\bsamba\s*nova\b/, "sambanova"],
+  [/\bdeep\s*infra\b/, "deepinfra"],
+  [/\b(hugging\s*face|huggingface)\b/, "huggingface"],
+  [/\bsarvam\b/, "sarvam"],
+  [/\bmini\s*max\b/, "minimax"],
+  [/\bstep\s*fun\b/, "stepfun"],
+  [/\bsilicon\s*flow\b/, "siliconflow"],
+  [/\bnovita\b/, "novita"],
+  [/\bhyperbolic\b/, "hyperbolic"],
+  [/\bnebius\b/, "nebius"],
+  [/\bbaseten\b/, "baseten"],
+  [/\bchutes\b/, "chutes"],
+  [/\bcloudflare\b/, "cloudflare"],
+  [/\bvercel\b/, "vercel"],
+  [/\b(lm\s*studio|lmstudio)\b/, "lmstudio"],
   [/\bollama\b/, "ollama"],
   [/\b(moonshot|kimi)\b/, "moonshot"],
-  [/\b(qwen|alibaba|dashscope)\b/, "qwen"],
+  [/\b(qwen|alibaba|dashscope|aliyun|model\s*studio)\b/, "qwen"],
   [/\bcohere\b/, "cohere"],
   [/\b(z\.ai|zai|zhipu|glm)\b/, "zai"],
   [/\bazure\b/, "azure"],
   [/\b(bedrock|aws)\b/, "aws"],
   [/\bmeta\b/, "meta"],
 ];
+
+const isLoopbackHost = (host: string) => host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
 
 /** Infers a built-in brand logo preset from an instance's display name or endpoint URL when no icon override is saved. */
 export function inferProviderPreset(displayName?: string, baseUrl?: string): ProviderIconPreset | null {
@@ -255,9 +268,15 @@ export function inferProviderPreset(displayName?: string, baseUrl?: string): Pro
   if (direct) return direct;
   if (url) {
     try {
-      const host = new URL(url).hostname.toLowerCase();
+      const parsed = new URL(url);
+      const host = parsed.hostname.toLowerCase();
       const matched = PRESET_HOST_INDEX.find((e) => host === e.host || host.endsWith("." + e.host));
       if (matched) return matched.preset;
+      if (host === "maas.aliyuncs.com" || host.endsWith(".maas.aliyuncs.com") || host === "dashscope.aliyuncs.com" || host.endsWith(".dashscope.aliyuncs.com")) return "qwen";
+      if (host.endsWith(".nvidia.com")) return "nvidia";
+      if (host === "huggingface.co" || host.endsWith(".huggingface.co")) return "huggingface";
+      if (isLoopbackHost(host) && parsed.port === "1234") return "lmstudio";
+      if (isLoopbackHost(host) && parsed.port === "11434") return "ollama";
     } catch {
       // fall through to displayName match
     }
@@ -316,7 +335,14 @@ export function ProviderMark({ driverKind, size, className }: IconProps & { driv
       return <DeepSeekMark size={size} className={className} />;
     case "lmStudio":
     case "lmstudio":
-      return <LocalServerMark size={size} className={className} />;
+      return <PresetProviderMark preset="lmstudio" size={size} className={className} />;
+    case "groq":
+      return <PresetProviderMark preset="groq" size={size} className={className} />;
+    case "cerebras":
+      return <PresetProviderMark preset="cerebras" size={size} className={className} />;
+    case "minimax":
+      return <PresetProviderMark preset="minimax" size={size} className={className} />;
+    case "openai-compat":
     case "openaiCompat":
     case "custom":
       return <ApiEndpointMark size={size} className={className} />;
@@ -356,12 +382,15 @@ export function ProviderMark({ driverKind, size, className }: IconProps & { driv
       return <GreenferenceMark size={size} className={className} />;
     case "modelgo":
       return <ModelgoMark size={size} className={className} />;
-    default:
+    default: {
+      const matched = providerPresetForId(driverKind);
+      if (matched) return <PresetProviderMark preset={matched} size={size} className={className} />;
       return (
         <span className={cn("flex size-full items-center justify-center text-[10px] font-semibold tracking-tight text-ink-secondary", className)}>
           {(driverKind.replace(/Agent$/i, "").slice(0, 1) || "?").toUpperCase()}
         </span>
       );
+    }
   }
 }
 
@@ -402,15 +431,64 @@ export function PresetProviderMark({ preset, size = 16, className }: IconProps &
       return <DeepSeekMark size={size} className={className} />;
     case "ollama":
       return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><path fill="var(--color-ink)" d="M16.361 10.26a.894.894 0 0 0-.558.47l-.072.148.001.207c0 .193.004.217.059.353.076.193.152.312.291.448.24.238.51.3.872.205a.86.86 0 0 0 .517-.436.752.752 0 0 0 .08-.498c-.064-.453-.33-.782-.724-.897a1.06 1.06 0 0 0-.466 0zm-9.203.005c-.305.096-.533.32-.65.639a1.187 1.187 0 0 0-.06.52c.057.309.31.59.598.667.362.095.632.033.872-.205.14-.136.215-.255.291-.448.055-.136.059-.16.059-.353l.001-.207-.072-.148a.894.894 0 0 0-.565-.472 1.02 1.02 0 0 0-.474.007Zm4.184 2c-.131.071-.223.25-.195.383.031.143.157.288.353.407.105.063.112.072.117.136.004.038-.01.146-.029.243-.02.094-.036.194-.036.222.002.074.07.195.143.253.064.052.076.054.255.059.164.005.198.001.264-.03.169-.082.212-.234.15-.525-.052-.243-.042-.28.087-.355.137-.08.281-.219.324-.314a.365.365 0 0 0-.175-.48.394.394 0 0 0-.181-.033c-.126 0-.207.03-.355.124l-.085.053-.053-.032c-.219-.13-.259-.145-.391-.143a.396.396 0 0 0-.193.032zm.39-2.195c-.373.036-.475.05-.654.086-.291.06-.68.195-.951.328-.94.46-1.589 1.226-1.787 2.114-.04.176-.045.234-.045.53 0 .294.005.357.043.524.264 1.16 1.332 2.017 2.714 2.173.3.033 1.596.033 1.896 0 1.11-.125 2.064-.727 2.493-1.571.114-.226.169-.372.22-.602.039-.167.044-.23.044-.523 0-.297-.005-.355-.045-.531-.288-1.29-1.539-2.304-3.072-2.497a6.873 6.873 0 0 0-.855-.031zm.645.937a3.283 3.283 0 0 1 1.44.514c.223.148.537.458.671.662.166.251.26.508.303.82.02.143.01.251-.043.482-.08.345-.332.705-.672.957a3.115 3.115 0 0 1-.689.348c-.382.122-.632.144-1.525.138-.582-.006-.686-.01-.853-.042-.57-.107-1.022-.334-1.35-.68-.264-.28-.385-.535-.45-.946-.03-.192.025-.509.137-.776.136-.326.488-.73.836-.963.403-.269.934-.46 1.422-.512.187-.02.586-.02.773-.002zm-5.503-11a1.653 1.653 0 0 0-.683.298C5.617.74 5.173 1.666 4.985 2.819c-.07.436-.119 1.04-.119 1.503 0 .544.064 1.24.155 1.721.02.107.031.202.023.208a8.12 8.12 0 0 1-.187.152 5.324 5.324 0 0 0-.949 1.02 5.49 5.49 0 0 0-.94 2.339 6.625 6.625 0 0 0-.023 1.357c.091.78.325 1.438.727 2.04l.13.195-.037.064c-.269.452-.498 1.105-.605 1.732-.084.496-.095.629-.095 1.294 0 .67.009.803.088 1.266.095.555.288 1.143.503 1.534.071.128.243.393.264.407.007.003-.014.067-.046.141a7.405 7.405 0 0 0-.548 1.873c-.062.417-.071.552-.071.991 0 .56.031.832.148 1.279L3.42 24h1.478l-.05-.091c-.297-.552-.325-1.575-.068-2.597.117-.472.25-.819.498-1.296l.148-.29v-.177c0-.165-.003-.184-.057-.293a.915.915 0 0 0-.194-.25 1.74 1.74 0 0 1-.385-.543c-.424-.92-.506-2.286-.208-3.451.124-.486.329-.918.544-1.154a.787.787 0 0 0 .223-.531c0-.195-.07-.355-.224-.522a3.136 3.136 0 0 1-.817-1.729c-.14-.96.114-2.005.69-2.834.563-.814 1.353-1.336 2.237-1.475.199-.033.57-.028.776.01.226.04.367.028.512-.041.179-.085.268-.19.374-.431.093-.215.165-.333.36-.576.234-.29.46-.489.822-.729.413-.27.884-.467 1.352-.561.17-.035.25-.04.569-.04.319 0 .398.005.569.04a4.07 4.07 0 0 1 1.914.997c.117.109.398.457.488.602.034.057.095.177.132.267.105.241.195.346.374.43.14.068.286.082.503.045.343-.058.607-.053.943.016 1.144.23 2.14 1.173 2.581 2.437.385 1.108.276 2.267-.296 3.153-.097.15-.193.27-.333.419-.301.322-.301.722-.001 1.053.493.539.801 1.866.708 3.036-.062.772-.26 1.463-.533 1.854a2.096 2.096 0 0 1-.224.258.916.916 0 0 0-.194.25c-.054.109-.057.128-.057.293v.178l.148.29c.248.476.38.823.498 1.295.253 1.008.231 2.01-.059 2.581a.845.845 0 0 0-.044.098c0 .006.329.009.732.009h.73l.02-.074.036-.134c.019-.076.057-.3.088-.516.029-.217.029-1.016 0-1.258-.11-.875-.295-1.57-.597-2.226-.032-.074-.053-.138-.046-.141.008-.005.057-.074.108-.152.376-.569.607-1.284.724-2.228.031-.26.031-1.378 0-1.628-.083-.645-.182-1.082-.348-1.525a6.083 6.083 0 0 0-.329-.7l-.038-.064.131-.194c.402-.604.636-1.262.727-2.04a6.625 6.625 0 0 0-.024-1.358 5.512 5.512 0 0 0-.939-2.339 5.325 5.325 0 0 0-.95-1.02 8.097 8.097 0 0 1-.186-.152.692.692 0 0 1 .023-.208c.208-1.087.201-2.443-.017-3.503-.19-.924-.535-1.658-.98-2.082-.354-.338-.716-.482-1.15-.455-.996.059-1.8 1.205-2.116 3.01a6.805 6.805 0 0 0-.097.726c0 .036-.007.066-.015.066a.96.96 0 0 1-.149-.078A4.857 4.857 0 0 0 12 3.03c-.832 0-1.687.243-2.456.698a.958.958 0 0 1-.148.078c-.008 0-.015-.03-.015-.066a6.71 6.71 0 0 0-.097-.725C8.997 1.392 8.337.319 7.46.048a2.096 2.096 0 0 0-.585-.041Zm.293 1.402c.248.197.523.759.682 1.388.03.113.06.244.069.292.007.047.026.152.041.233.067.365.098.76.102 1.24l.002.475-.12.175-.118.178h-.278c-.324 0-.646.041-.954.124l-.238.06c-.033.007-.038-.003-.057-.144a8.438 8.438 0 0 1 .016-2.323c.124-.788.413-1.501.696-1.711.067-.05.079-.049.157.013zm9.825-.012c.17.126.358.46.498.888.28.854.36 2.028.212 3.145-.019.14-.024.151-.057.144l-.238-.06a3.693 3.693 0 0 0-.954-.124h-.278l-.119-.178-.119-.175.002-.474c.004-.669.066-1.19.214-1.772.157-.623.434-1.185.68-1.382.078-.062.09-.063.159-.012z" /></svg>;
+    case "nvidia":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><rect x="1.5" y="1.5" width="21" height="21" rx="4.5" fill="#76B900" /><path fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" d="M4.4 11.8c2-3.3 4.8-4.9 7.9-4.9 2.8 0 5.1 1.1 7.1 3.3-1.9 2.9-4.6 4.5-7.6 4.5-2.1 0-3.8-.9-4.7-2.4.9-1.5 2.4-2.3 4.2-2.3 1.4 0 2.5.6 3.4 1.6" /><path fill="none" stroke="#FFFFFF" strokeWidth="1.85" strokeLinecap="round" d="M6.7 15.8c1.7 1.1 3.6 1.7 5.7 1.7 2.5 0 4.9-.9 6.9-2.4" /></svg>;
+    case "groq":
+      return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true"><path stroke="#F55036" strokeWidth="3.1" strokeLinecap="round" strokeLinejoin="round" d="M12 3.8a6.8 6.8 0 1 0 6.8 6.8h-5.8M18.8 10.6v4.8a4.8 4.8 0 0 1-4.8 4.8h-2" /></svg>;
+    case "perplexity":
+      return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="#2093A2" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true"><path d="M12 2v20M6.5 4v5L12 12l5.5-3V4L12 9 6.5 4ZM3.5 9h17v6.5h-3V20L12 15l-5.5 5v-4.5h-3V9ZM6.5 15.5 12 12l5.5 3.5" /></svg>;
+    case "cerebras":
+      return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true"><path stroke="#F15A29" strokeWidth="2.4" strokeLinecap="round" d="M18.2 6.8A8.2 8.2 0 1 0 18.2 17.2M15.4 9.2a4.6 4.6 0 1 0 0 5.6" /><circle cx="17.2" cy="12" r="1.6" fill="#F15A29" /></svg>;
+    case "together":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><g fill="#0F6FFF"><circle cx="12" cy="4.5" r="2.3" /><circle cx="18.5" cy="8.2" r="2.3" /><circle cx="18.5" cy="15.8" r="2.3" /><circle cx="12" cy="19.5" r="2.3" /><circle cx="5.5" cy="15.8" r="2.3" /><circle cx="5.5" cy="8.2" r="2.3" /><circle cx="12" cy="12" r="2.8" fill="#60A5FA" /></g></svg>;
+    case "fireworks":
+      return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="#7C3AED" strokeWidth="2.3" strokeLinecap="round" className={className} aria-hidden="true"><path d="M12 2.5v5.2M12 16.3v5.2M2.5 12h5.2M16.3 12h5.2M5.3 5.3l3.6 3.6M15.1 15.1l3.6 3.6M18.7 5.3l-3.6 3.6M8.9 15.1l-3.6 3.6" /><circle cx="12" cy="12" r="2" fill="#C084FC" stroke="none" /></svg>;
+    case "sambanova":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><path fill="#9333EA" d="M12 2 4 7.2 12 12l8-4.8L12 2Z" /><path fill="#C084FC" d="M4 16.8 12 22l8-5.2-8-4.8-8 4.8Z" /><path fill="#6B21A8" d="m4 12 8-4.8 8 4.8-8 4.8L4 12Z" opacity="0.88" /></svg>;
+    case "deepinfra":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><path fill="#38BDF8" d="M12 3 2.5 8 12 13l9.5-5L12 3Z" /><path fill="none" stroke="#3B82F6" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" d="M2.5 12.4 12 17.4l9.5-5M2.5 16.6 12 21.6l9.5-5" /></svg>;
+    case "huggingface":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><circle cx="12" cy="11.8" r="9.2" fill="#FFD21E" /><circle cx="8.9" cy="10" r="1.3" fill="#1F2937" /><circle cx="15.1" cy="10" r="1.3" fill="#1F2937" /><circle cx="6.7" cy="12.3" r="1.35" fill="#FF8A65" opacity="0.85" /><circle cx="17.3" cy="12.3" r="1.35" fill="#FF8A65" opacity="0.85" /><path fill="none" stroke="#1F2937" strokeWidth="1.75" strokeLinecap="round" d="M8.6 13.7c.9 1.6 2.1 2.3 3.4 2.3s2.5-.7 3.4-2.3" /><path fill="#FF9D0B" d="M4.2 15.8a2.3 2.3 0 0 1 3.3.3l1.1 1.5a2.1 2.1 0 0 1-2.9 2.9l-1.5-1.2a2.3 2.3 0 0 1 0-3.5Zm15.6 0a2.3 2.3 0 0 0-3.3.3l-1.1 1.5a2.1 2.1 0 0 0 2.9 2.9l1.5-1.2a2.3 2.3 0 0 0 0-3.5Z" /></svg>;
+    case "sarvam":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><g fill="#E85D2A"><ellipse cx="12" cy="5.2" rx="2.2" ry="4" /><ellipse cx="12" cy="18.8" rx="2.2" ry="4" /><ellipse cx="5.2" cy="12" rx="4" ry="2.2" /><ellipse cx="18.8" cy="12" rx="4" ry="2.2" /><ellipse cx="7.2" cy="7.2" rx="2.1" ry="3.6" transform="rotate(-45 7.2 7.2)" /><ellipse cx="16.8" cy="16.8" rx="2.1" ry="3.6" transform="rotate(-45 16.8 16.8)" /><ellipse cx="16.8" cy="7.2" rx="2.1" ry="3.6" transform="rotate(45 16.8 7.2)" /><ellipse cx="7.2" cy="16.8" rx="2.1" ry="3.6" transform="rotate(45 7.2 16.8)" /></g><circle cx="12" cy="12" r="2.4" fill="#FDBA74" /></svg>;
+    case "minimax":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><g fill="#F23F5D"><rect x="2.2" y="9.2" width="2.8" height="5.6" rx="1.4" /><rect x="6.4" y="5.6" width="2.8" height="12.8" rx="1.4" /><rect x="10.6" y="3" width="2.8" height="18" rx="1.4" /><rect x="14.8" y="6.2" width="2.8" height="11.6" rx="1.4" /><rect x="19" y="9.2" width="2.8" height="5.6" rx="1.4" /></g></svg>;
+    case "stepfun":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><rect x="3" y="14.5" width="5.4" height="6.5" rx="1.5" fill="#60A5FA" /><rect x="9.3" y="9.2" width="5.4" height="11.8" rx="1.5" fill="#3B82F6" /><rect x="15.6" y="3.5" width="5.4" height="17.5" rx="1.5" fill="#2563EB" /></svg>;
+    case "siliconflow":
+      return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true"><path stroke="#6E40FF" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" d="M17.5 6.8C16 4.8 13.6 4 11 4.2 7.8 4.4 6 6.1 6 8.3c0 2.5 2.4 3.4 6 4 3.6.6 6 1.6 6 4.1 0 2.2-1.9 3.8-5.2 3.8-2.7 0-5-.9-6.5-2.8" /></svg>;
+    case "novita":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><path fill="#00C48C" d="M4.2 19.5V4.5h3.5l8.6 9.9V4.5h3.5v15h-3.4l-8.7-10v10H4.2Z" /></svg>;
+    case "hyperbolic":
+      return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true"><path stroke="#0EA5E9" strokeWidth="2.7" strokeLinecap="round" d="M4.5 4.2C9.2 6.8 9.2 17.2 4.5 19.8M19.5 4.2c-4.7 2.6-4.7 13 0 15.6" /><path stroke="#38BDF8" strokeWidth="2.4" strokeLinecap="round" d="M7.6 12h8.8" /></svg>;
+    case "nebius":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><rect x="1.5" y="1.5" width="21" height="21" rx="5" fill="#18181B" stroke="#A3E635" strokeWidth="1.1" /><path fill="#D4FF00" d="M6.6 18V6h2.9l5 6.9V6h2.9v12h-2.8l-5.1-7v7H6.6Z" /></svg>;
+    case "baseten":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><path fill="var(--color-ink)" fillRule="evenodd" clipRule="evenodd" d="M5.5 3.5h7.6a4.4 4.4 0 0 1 2.7 7.86A4.75 4.75 0 0 1 13.7 20.5H5.5v-17Zm3.4 3.1v3.8h3.8a1.9 1.9 0 0 0 0-3.8H8.9Zm0 6.8v4h4.4a2 2 0 1 0 0-4H8.9Z" /></svg>;
+    case "chutes":
+      return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true"><path fill="#6366F1" d="M3 12.2a9 9 0 0 1 18 0c-2-1.1-4-.8-6 .3-1.9-1.1-4.1-1.1-6 0-2-1.1-4-1.4-6-.3Z" /><path stroke="#818CF8" strokeWidth="1.7" strokeLinecap="round" d="M4.8 11.8 12 19.6M12 11.5v8.1M19.2 11.8 12 19.6" /><circle cx="12" cy="20.2" r="1.6" fill="#6366F1" /></svg>;
+    case "cloudflare":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><path fill="#F38020" d="M16.9 17.8H5.6a3.4 3.4 0 0 1-.4-6.78 5.2 5.2 0 0 1 9.86-1.48 3.9 3.9 0 0 1 3.74 2.76A2.9 2.9 0 0 1 16.9 17.8Z" /><path fill="#FAAE40" d="M18.6 11.9a3.1 3.1 0 0 1 2.9 3.1 2.8 2.8 0 0 1-2.8 2.8h-1.8a2.9 2.9 0 0 0 1.7-5.9Z" /></svg>;
+    case "vercel":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><path fill="var(--color-ink)" d="M12 2.5 23 21H1L12 2.5Z" /></svg>;
+    case "lmstudio":
+      return <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true"><rect x="1.5" y="1.5" width="21" height="21" rx="5.2" fill="#6D28D9" /><path fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" d="M8.8 7.5 5.4 12l3.4 4.5M15.2 7.5l3.4 4.5-3.4 4.5M10.7 16.5l2.6-9" /></svg>;
   }
 }
 
 export function InstanceProviderMark({ instance, size = 16, className, subtle = false }: IconProps & {
-  instance: Pick<InstanceInfo, "driverKind" | "icon"> & { displayName?: string; baseUrl?: string; serverKind?: string };
+  instance: Pick<InstanceInfo, "driverKind" | "icon"> & { displayName?: string; url?: string; baseUrl?: string; serverKind?: string };
   subtle?: boolean;
 }) {
+  const inferred = !instance.icon
+    ? instance.serverKind === "ollama"
+      ? "ollama"
+      : (instance.driverKind === "openai-compat" || instance.driverKind === "openaiCompat")
+        ? inferProviderPreset(instance.displayName, instance.url ?? instance.baseUrl)
+        : null
+    : null;
   if (subtle) {
-    const tone = providerMarkTone(instance);
+    const tone = providerMarkTone(inferred ? { ...instance, icon: { kind: "preset", preset: inferred } } : instance);
     return (
       <span data-provider-mark={tone} className={cn("inline-flex shrink-0 transition-opacity", FADED_PROVIDER_MARK[tone], className)} style={{ width: size, height: size }}>
         <InstanceProviderMark instance={instance} size={size} />
@@ -423,12 +501,6 @@ export function InstanceProviderMark({ instance, size = 16, className, subtle = 
   if (instance.icon?.kind === "preset") {
     return <PresetProviderMark preset={instance.icon.preset} size={size} className={className} />;
   }
-  if (instance.serverKind === "ollama") {
-    return <PresetProviderMark preset="ollama" size={size} className={className} />;
-  }
-  const inferred = instance.driverKind === "openaiCompat"
-    ? inferProviderPreset(instance.displayName, instance.baseUrl)
-    : null;
   if (inferred) {
     return <PresetProviderMark preset={inferred} size={size} className={className} />;
   }

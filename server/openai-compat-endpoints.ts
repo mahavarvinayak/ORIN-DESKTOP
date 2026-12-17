@@ -4,6 +4,7 @@ import type { InstanceConfig, InstanceConfigMap } from "./contracts.ts";
 import { customHeadersPatchSchema, decodeCustomHeaders, stripSensitiveCustomHeaders, summarizeCustomHeaders } from "./drivers/openai-compat-headers.ts";
 import { isOllamaServer, OLLAMA_PLACEHOLDER_KEY, probeOllama } from "./drivers/ollama.ts";
 import { normalizeOpenAiCompatBaseUrl } from "../shared/ai-provider-presets.ts";
+import { isChatCapableModel, isOpenAIChatModelId, normalizeGeminiChatModelId, rankChatModels } from "../shared/model-filter.ts";
 
 export { summarizeCustomHeaders };
 
@@ -124,10 +125,6 @@ export interface PreviewModelOption {
   label: string;
 }
 
-const OPENAI_NON_CHAT_RE = /^(?:text-embedding|embedding|whisper|tts-|dall-e|gpt-image|chatgpt-image|babbage|davinci|omni-moderation|text-moderation|sora|gpt-audio|gpt-realtime|computer-use)/i;
-const OPENAI_NON_CHAT_SUFFIX_RE = /-(?:embedding|realtime|audio|transcribe|tts)(?:$|-)/i;
-const GEMINI_NON_CHAT_RE = /(?:embedding|aqa|imagen|veo|lyria)/i;
-
 /** Fetches live model IDs from an OpenAI-compatible (or Ollama) endpoint without saving it. */
 export async function fetchEndpointModels(
   config: { url: string; key: string; catalog?: "lmstudio" | "ollama" },
@@ -136,7 +133,10 @@ export async function fetchEndpointModels(
   if (isOllamaServer(config)) {
     const status = await probeOllama(config.url, { key: config.key || OLLAMA_PLACEHOLDER_KEY, timeoutMs });
     if (status.state === "ready" || status.state === "no-models") {
-      return { ok: true, models: status.models.map((m) => ({ id: m.name, label: m.name })) };
+      const chatModels = status.models
+        .filter((m) => isChatCapableModel(m.name))
+        .map((m) => ({ id: m.name, label: m.name }));
+      return { ok: true, models: rankChatModels(chatModels) };
     }
     return { ok: false, error: "Could not reach Ollama at that address. Make sure Ollama is running." };
   }
@@ -169,14 +169,18 @@ export async function fetchEndpointModels(
     const models: PreviewModelOption[] = [];
     for (const item of rows) {
       if (!item || typeof item !== "object") continue;
-      const row = item as { id?: unknown; name?: unknown; display_name?: unknown };
+      const row = item as { id?: unknown; name?: unknown; display_name?: unknown; type?: unknown; architecture?: unknown; task?: unknown };
       if (typeof row.id !== "string" || !row.id.trim()) continue;
       let id = row.id.trim();
       if (host === "generativelanguage.googleapis.com") {
-        id = id.replace(/^models\//i, "");
-        if (!id || GEMINI_NON_CHAT_RE.test(id)) continue;
+        const normalized = normalizeGeminiChatModelId(id);
+        if (!normalized) continue;
+        id = normalized;
       }
-      if (host === "api.openai.com" && (OPENAI_NON_CHAT_RE.test(id) || OPENAI_NON_CHAT_SUFFIX_RE.test(id))) {
+      if (host === "api.openai.com" && !isOpenAIChatModelId(id)) {
+        continue;
+      }
+      if (!isChatCapableModel(id, row)) {
         continue;
       }
       if (seen.has(id)) continue;
@@ -188,7 +192,7 @@ export async function fetchEndpointModels(
           : id;
       models.push({ id, label });
     }
-    return { ok: true, models };
+    return { ok: true, models: rankChatModels(models) };
   } catch (err) {
     const isTimeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
     return {
@@ -211,6 +215,16 @@ export function openAiCompatSummaryFields(entry: InstanceConfig | undefined): Re
   };
 }
 
+const PLACEHOLDER_KEY_RE = /^(?:ollama|lm-studio|lmstudio|none|not-needed|placeholder|dummy|local)$/i;
+
+/** Safe trailing-4-character suffix to distinguish multiple API keys for the same provider without exposing the secret. */
+export function maskApiKeyHint(key: unknown): string | undefined {
+  if (typeof key !== "string") return undefined;
+  const trimmed = key.trim();
+  if (trimmed.length < 6 || trimmed === OLLAMA_PLACEHOLDER_KEY || PLACEHOLDER_KEY_RE.test(trimmed)) return undefined;
+  return `…${trimmed.slice(-4)}`;
+}
+
 export function withEndpointUrls(described: unknown, configs: InstanceConfigMap): unknown {
   if (!Array.isArray(described)) return described;
   return described.map((instance: { instanceId?: string }) => {
@@ -222,7 +236,9 @@ export function withEndpointUrls(described: unknown, configs: InstanceConfigMap)
     }
     const url = endpointDisplayUrl(entry.config);
     const managedModels = (entry.config as { managedModels?: unknown } | undefined)?.managedModels;
-    const placeholderKey = (entry.config as { key?: unknown } | undefined)?.key === OLLAMA_PLACEHOLDER_KEY;
-    return { ...instance, ...compat, ...(url ? { url } : {}), ...(Array.isArray(managedModels) ? { managedModels } : {}), ...(placeholderKey ? { placeholderKey } : {}) };
+    const rawKey = (entry.config as { key?: unknown } | undefined)?.key;
+    const placeholderKey = rawKey === OLLAMA_PLACEHOLDER_KEY;
+    const keyHint = placeholderKey ? undefined : maskApiKeyHint(rawKey);
+    return { ...instance, ...compat, ...(url ? { url } : {}), ...(Array.isArray(managedModels) ? { managedModels } : {}), ...(placeholderKey ? { placeholderKey } : {}), ...(keyHint ? { keyHint } : {}) };
   });
 }

@@ -7,6 +7,7 @@ import { onWorkspaceServer, operatorEnvKey } from "../credential-env.ts";
 import { isLoopback } from "../provider-key-check.ts";
 import { isGlmOrigin } from "../../shared/glm-provider.ts";
 import { normalizeOpenAiCompatBaseUrl } from "../../shared/ai-provider-presets.ts";
+import { isChatCapableModel, isOpenAIChatModelId, normalizeGeminiChatModelId, rankChatModels } from "../../shared/model-filter.ts";
 import { lmStudioV1Catalog } from "./local-inject.ts";
 import { isContextName, isOllama, pickedName, serveWithWindow } from "./ollama-context.ts";
 import { isOllamaServer, OLLAMA_PLACEHOLDER_KEY, ollamaOrigin, ollamaUnavailable, onOllamaPort, probeOllama, thinkingEffort, type OllamaModel, type OllamaStatus } from "./ollama.ts";
@@ -40,14 +41,6 @@ export function onThisNetwork(url: string): boolean {
   if (isIP(host) === 0) return false;
   return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) || /^f[cd][0-9a-f]{2}:/i.test(host);
 }
-const DEFAULT_MODELS: ModelCatalog = {
-  default: "meta-llama/llama-3.3-70b-instruct",
-  options: [
-    { id: "meta-llama/llama-3.3-70b-instruct", label: "Llama 3.3 70B (OpenRouter)", custom: true },
-    { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B (Groq)", custom: true },
-  ],
-};
-
 const NO_MODELS: ModelCatalog = { default: "", options: [] };
 const OLLAMA_STATUS_MS = 5_000;
 const OLLAMA_FIRST_LIST_MS = 2_000;
@@ -94,14 +87,12 @@ function isGeminiOrigin(url: string): boolean {
 
 /** Gemini's /models names each model "models/<id>" and also lists embedding, speech, image and live-audio models. */
 function geminiChatModelId(id: string): string | null {
-  const bare = id.replace(/^models\//, "");
-  return bare.startsWith("gemini-") && !/embedding|tts|image|live|native-audio/.test(bare) ? bare : null;
+  return normalizeGeminiChatModelId(id);
 }
 
 /** OpenAI's /models also lists embeddings, speech, images, moderation and Responses-only models. */
 export function isOpenAIChatModel(id: string): boolean {
-  if (!/^(gpt-|chatgpt-|o\d)/i.test(id)) return false;
-  return !/(audio|realtime|tts|transcribe|search|image|embedding|moderation|instruct|codex|computer-use|deep-research|-pro\b)/i.test(id);
+  return isOpenAIChatModelId(id);
 }
 
 export interface OpenAICompatConfig {
@@ -224,7 +215,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
     supportsMultipleInstances: true,
     access: "api",
   },
-  models: DEFAULT_MODELS,
+  models: NO_MODELS,
   install: {
     docsUrl: "https://openrouter.ai/keys",
     settings: "connections",
@@ -254,7 +245,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       ? "No API key — open Settings → AI → Providers."
       : `no API key — set ${config.apiKeyEnv} or add it to the instance config`;
     const glm = isGlmOrigin(config.url);
-    const seeded = config.catalog === "openai" ? OPENAI_MODELS : isOllamaServer(config) || glm ? NO_MODELS : DEFAULT_MODELS;
+    const seeded = config.catalog === "openai" ? OPENAI_MODELS : NO_MODELS;
     let catalog: ModelCatalog = config.managedModels
       ? { default: config.managedModels[0], options: config.managedModels.map(id => ({ id, label: id })) }
       : config.model
@@ -274,8 +265,9 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
     const reasoningMetadata = new Map<string, ReasoningChoices>();
     const reasoningFor = (model: string) => reasoningChoices({
       model, catalog, metadata: reasoningMetadata, configured: config.reasoningEfforts,
-      manual: config.catalog !== "openai" && !isOllamaServer(config),
+      manual: false,
       wire: isOpenRouterOrigin(config.url) ? "nested" : "flat",
+      preserveCatalogVariants: isOllamaServer(config),
     });
     const fact = (model: string) => facts.get(model) ?? facts.get(`${model}:latest`);
     let ollama: { at: number; status: Promise<OllamaStatus> } | null = null;
@@ -291,7 +283,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       facts.clear();
       for (const model of status.models) facts.set(model.name, model);
       if (config.managedModels) return true;
-      const options: ModelCatalog["options"] = status.models.map((model) => ({
+      const options: ModelCatalog["options"] = status.models.filter((model) => isChatCapableModel(model.name)).map((model) => ({
         id: model.name, label: model.name, custom: true, local: localFacts(model),
         ...(model.thinking ? { variants: model.thinking.choices.map((id) => ({ id, label: titleCaseModelId(id, /[-_ ]+/) })) } : {}),
       }));
@@ -305,8 +297,8 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
     const apiEffort = (model: string, variant: string | undefined) => {
       const selected = reasoningFor(model);
       const listed = catalog.options.find((option) => option.id === model)?.variants;
-      // An OpenAI or OpenRouter level the model no longer lists is left out, as before, so a saved level never fails the turn.
-      if (variant && (config.catalog === "openai" || openRouter) && !(selected?.choices ?? listed ?? []).some((choice) => choice.id === variant)) return {};
+      // A saved thinking level the model does not support is left out so it never fails a turn on any provider.
+      if (variant && !(selected?.choices ?? listed ?? []).some((choice) => choice.id === variant)) return {};
       const explicit = reasoningBody(selected, variant);
       if (explicit) return explicit;
       if (!variant || !listed?.some((choice) => choice.id === variant)) return {};
@@ -376,7 +368,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
         for (const row of rows) {
           const rawId = typeof row.id === "string" ? row.id : "";
           const id = gemini ? geminiChatModelId(rawId) ?? "" : rawId;
-          if (!id || seen.has(id) || isContextName(id)) continue;
+          if (!id || seen.has(id) || isContextName(id) || !isChatCapableModel(id, row)) continue;
           seen.add(id);
           const label = typeof row.display_name === "string" && row.display_name.trim() ? row.display_name : typeof row.name === "string" && row.name.trim() ? row.name : id;
           const contextWindow = advertisedContextWindow(row);
@@ -410,7 +402,8 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
           } catch {}
         }
         const freeTools = await freeTier() ? freeToolModels(rows) : [];
-        const ordered = freeToolsFirst(options, freeTools);
+        const ranked = rankChatModels(options);
+        const ordered = freeTools.length ? freeToolsFirst(ranked, freeTools) : ranked;
         if (config.model && !ordered.some((model) => model.id === config.model)) {
           // A single-model llama.cpp server answers any model name with the one model it serves.
           const contextWindow = rows.length === 1 && rows[0].owned_by === "llamacpp" ? servingWindows.get(String(rows[0].id)) : undefined;

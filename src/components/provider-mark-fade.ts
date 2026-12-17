@@ -2,8 +2,15 @@ import type { InstanceInfo } from "@/state/store";
 
 export type ProviderMarkTone = "brand" | "mono";
 
-const BRAND_DRIVERS: ReadonlySet<string> = new Set(["claude", "claudeAgent", "anthropic", "gemini", "geminiAgent", "google", "azure", "azureOpenai", "aws", "bedrock", "cohere", "openrouter", "openrouterAgent", "mistral", "mistralVibeAgent", "meta", "museCode", "kimi", "kimiAgent", "moonshot", "qwen", "qwenAgent", "deepseek", "deepseekAgent", "greenference", "modelgo", "kiroAgent"]);
-const MONO_PRESETS: ReadonlySet<string> = new Set(["openai", "xai", "ollama", "zai"]);
+const BRAND_DRIVERS: ReadonlySet<string> = new Set([
+  "claude", "claudeAgent", "anthropic", "gemini", "geminiAgent", "google", "azure", "azureOpenai", "aws", "bedrock",
+  "cohere", "openrouter", "openrouterAgent", "mistral", "mistralVibeAgent", "meta", "museCode", "kimi", "kimiAgent",
+  "moonshot", "qwen", "qwenAgent", "deepseek", "deepseekAgent", "greenference", "modelgo", "kiroAgent",
+  "nvidia", "groq", "perplexity", "cerebras", "together", "fireworks", "sambanova", "deepinfra", "huggingface",
+  "sarvam", "minimax", "stepfun", "siliconflow", "novita", "hyperbolic", "nebius", "chutes", "cloudflare",
+  "lmStudio", "lmstudio",
+]);
+const MONO_PRESETS: ReadonlySet<string> = new Set(["openai", "xai", "ollama", "zai", "vercel", "baseten"]);
 
 export function providerMarkTone(instance: Pick<InstanceInfo, "driverKind" | "icon">): ProviderMarkTone {
   if (instance.icon?.kind === "custom") return "brand";

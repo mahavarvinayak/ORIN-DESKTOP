@@ -1,14 +1,15 @@
-import { useState } from "react";
-import { Pencil, RotateCw, Trash2 } from "lucide-react";
+import { useRef, useState } from "react";
+import { CopyPlus, Pencil, RotateCw, Trash2 } from "lucide-react";
 import { api, type InstanceInfo } from "@/state/store";
 import { useStoreActions, useStoreSelector } from "@/state/store-select";
 import { t } from "@/lib/i18n";
 import { keySaved } from "@/lib/product-events";
-import { addedServers } from "@/lib/openai-compat-endpoints";
+import { addedServers, isLoopbackEndpoint, nextKeyDisplayName, sameEndpointUrl } from "@/lib/openai-compat-endpoints";
 import { cn } from "@/lib/cn";
 import { useAdvancedMode } from "@/lib/interface-mode";
 import { KEY_FIELD } from "./keys/KeyRow";
 import { OpenAiCompatCustomHeaders } from "./OpenAiCompatCustomHeaders";
+import { InstanceProviderMark } from "./ProviderIcons";
 import { Select } from "./Select";
 import { useAddServer } from "./GlmServer";
 import { AI_PROVIDER_PRESETS, normalizeOpenAiCompatBaseUrl } from "../../shared/ai-provider-presets";
@@ -30,7 +31,7 @@ const GEMINI_KEY_URL = "https://aistudio.google.com/api-keys";
 const MODEL_ID_LIMITS = { count: 64, length: 200 } as const;
 const withinModelIdLimits = (ids: string[]) => ids.length <= MODEL_ID_LIMITS.count && ids.every((id) => id.length <= MODEL_ID_LIMITS.length);
 
-const saveSettings = (instanceId: string, settings: { replyWaitMinutes?: number | null; models?: string[]; url?: string; apiKey?: string }): Promise<{ instances?: unknown; warning?: unknown }> =>
+const saveSettings = (instanceId: string, settings: { displayName?: string; replyWaitMinutes?: number | null; models?: string[]; url?: string; apiKey?: string }): Promise<{ instances?: unknown; warning?: unknown }> =>
   api(`/api/instances/${encodeURIComponent(instanceId)}`, { method: "PATCH", body: JSON.stringify(settings) });
 
 /** The server keeps a saved key only for the origin (scheme, host and port) it was entered for
@@ -106,12 +107,17 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
   const [error, setError] = useState<{ text: string; at?: string } | null>(null);
   /** The server whose model IDs are open for editing, and the text being edited. */
   const [editing, setEditing] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
   const [editText, setEditText] = useState("");
   /** The open server's base URL and a new key; an empty key keeps the saved one. */
   const [editUrl, setEditUrl] = useState("");
   const [editKey, setEditKey] = useState("");
   /** The server saved at an address whose model list could not be read: the open editor says so in one line. */
   const [unreadable, setUnreadable] = useState<string | null>(null);
+  const keyInputRef = useRef<HTMLInputElement>(null);
+  const existingNames = servers.map((server) => server.displayName);
+  const matchingUrlCount = url.trim() && !isLoopbackEndpoint(url) ? servers.filter((server) => sameEndpointUrl(server.url, url)).length : 0;
+  const duplicateLabel = Boolean(name.trim() && existingNames.some((existing) => existing.trim().toLowerCase() === name.trim().toLowerCase()));
   const ready = Boolean(name.trim() && url.trim() && key.trim());
 
   const run = (kind: "add" | "other", request: () => Promise<{ instances?: unknown; warning?: unknown }>, onDone?: (warned: boolean) => void, at?: string) => {
@@ -148,14 +154,26 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
       <p className="mb-2 text-[12px] leading-4 text-ink-secondary">{t("apiInstances.noShellHint")}</p>
       {servers.length === 0 && <p className="text-[12px] leading-4 text-ink-secondary">{t("apiInstances.empty")}</p>}
       {servers.map((server) => {
+        const trimmedEditName = editName.trim();
+        const nameEmpty = trimmedEditName.length === 0;
+        const nameChanged = !nameEmpty && trimmedEditName !== server.displayName;
         const newUrl = normalizeOpenAiCompatBaseUrl(editUrl);
         const urlChanged = newUrl !== (server.url ?? "");
         const needsKey = urlChanged && !editKey.trim() && !server.placeholderKey && originChanged(server.url, newUrl);
+        const canAddAnotherKey = Boolean(server.url && !server.placeholderKey && !isLoopbackEndpoint(server.url));
         return (
         <div key={server.instanceId} className="py-1.5">
           <div className="flex items-center justify-between gap-2">
+            <InstanceProviderMark instance={server} size={18} className="shrink-0" />
             <div className="min-w-0 flex-1">
-              <div className="truncate text-[13px] leading-5 text-ink">{server.displayName}</div>
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-[13px] leading-5 text-ink">{server.displayName}</span>
+                {server.keyHint && (
+                  <span className="shrink-0 rounded bg-ink/[0.06] px-1.5 py-0.5 font-mono text-[11px] leading-none text-ink-secondary" title="API key suffix">
+                    {server.keyHint}
+                  </span>
+                )}
+              </div>
               {server.url && <div className="truncate text-[12px] leading-4 text-ink-secondary">{server.url}</div>}
             </div>
             <ReplyWaitSelect
@@ -163,9 +181,34 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
               disabled={busy !== null}
               onPick={(minutes) => run("other", () => saveSettings(server.instanceId, { replyWaitMinutes: minutes }))}
             />
+            {canAddAnotherKey && (
+              <button
+                type="button"
+                onClick={() => {
+                  setName(nextKeyDisplayName(server.displayName, existingNames, true));
+                  setUrl(normalizeOpenAiCompatBaseUrl(server.url!));
+                  setKey("");
+                  setLocal(false);
+                  setEditing(null);
+                  setError(null);
+                  setUnreadable(null);
+                  queueMicrotask(() => {
+                    keyInputRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                    keyInputRef.current?.focus();
+                  });
+                }}
+                disabled={busy !== null}
+                aria-label={`Add another key for ${server.displayName}`}
+                title={`Add another key for ${server.displayName}`}
+                className={ICON_BUTTON}
+              >
+                <CopyPlus size={13} aria-hidden="true" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
+                setEditName(server.displayName);
                 setEditText((server.managedModels ?? []).join(", "));
                 setEditUrl(server.url ?? "");
                 setEditKey("");
@@ -205,6 +248,11 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
           {editing === server.instanceId && (
             <div className="mt-1.5 flex flex-col gap-1.5">
               <label className={EDIT_LABEL}>
+                {t("apiInstances.name")}
+                <input value={editName} onChange={(e) => setEditName(e.target.value)} maxLength={80}
+                  aria-label={`Label for ${server.displayName}`} spellCheck={false} disabled={busy !== null} className={INPUT} />
+              </label>
+              <label className={EDIT_LABEL}>
                 {t("apiInstances.url")}
                 <input type="url" value={editUrl} onChange={(e) => setEditUrl(e.target.value)} placeholder="https://api.example.com/v1"
                   aria-label={t("apiInstances.urlFor", { name: server.displayName })} spellCheck={false} disabled={busy !== null} className={INPUT} />
@@ -227,7 +275,7 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
                       setError({ text: t("apiInstances.modelsLimit", MODEL_ID_LIMITS), at: server.instanceId });
                       return;
                     }
-                    const settings = { models: ids, ...(urlChanged ? { url: newUrl } : {}), ...(editKey.trim() ? { apiKey: editKey.trim() } : {}) };
+                    const settings = { models: ids, ...(nameChanged ? { displayName: trimmedEditName } : {}), ...(urlChanged ? { url: newUrl } : {}), ...(editKey.trim() ? { apiKey: editKey.trim() } : {}) };
                     run("other", () => saveSettings(server.instanceId, settings), (warned) => {
                       setEditKey("");
                       // Saved, but the new address did not list its models: the editor stays open to say so.
@@ -235,7 +283,7 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
                       else setEditing(null);
                     }, server.instanceId);
                   }}
-                  disabled={busy !== null || needsKey}
+                  disabled={busy !== null || needsKey || nameEmpty}
                   className="ui-button"
                 >
                   {t("common.save")}
@@ -259,10 +307,12 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
           onChange={(e) => {
             const picked = AI_PROVIDER_PRESETS.find((preset) => preset.id === e.target.value);
             if (!picked || picked.id === "custom") return;
-            setName(picked.label);
-            setUrl(picked.templateField ? picked.baseUrl : normalizeOpenAiCompatBaseUrl(picked.baseUrl));
+            const nextUrl = picked.templateField ? picked.baseUrl : normalizeOpenAiCompatBaseUrl(picked.baseUrl);
+            const hasSameProvider = !picked.local && servers.some((server) => sameEndpointUrl(server.url, nextUrl));
+            setName(picked.local ? picked.label : nextKeyDisplayName(picked.label, existingNames, hasSameProvider));
+            setUrl(nextUrl);
             if (picked.optionalKey && picked.placeholderKey && !key.trim()) setKey(picked.placeholderKey);
-            if (picked.local) setLocal(true);
+            setLocal(Boolean(picked.local));
           }}
         >
           <option value="">Fill from a provider preset…</option>
@@ -273,9 +323,15 @@ function AddedServers({ servers }: { servers: ReturnType<typeof addedServers> })
         {url.trim() === GEMINI_PRESET.url && <p className="text-[12px] leading-4 text-ink-secondary">{t("apiInstances.geminiKeyHint")}</p>}
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("apiInstances.name")} aria-label={t("apiInstances.name")}
           spellCheck={false} disabled={busy !== null} className={INPUT} />
+        {matchingUrlCount > 0 && (
+          <p className="text-[12px] leading-4 text-ink-secondary">
+            {matchingUrlCount === 1 ? "1 key is already saved for this provider — use a distinct label to assign different bots." : `${matchingUrlCount} keys are already saved for this provider — use a distinct label to assign different bots.`}
+          </p>
+        )}
+        {duplicateLabel && <p className="text-[12px] leading-4 text-warning">Another connection already uses this label.</p>}
         <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://api.example.com/v1" aria-label={t("apiInstances.url")}
           spellCheck={false} disabled={busy !== null} className={INPUT} />
-        <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={t("apiInstances.key")} aria-label={t("apiInstances.key")}
+        <input ref={keyInputRef} type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={t("apiInstances.key")} aria-label={t("apiInstances.key")}
           autoComplete="off" disabled={busy !== null} className={INPUT} />
         <input value={models} onChange={(e) => setModels(e.target.value)} placeholder={t("apiInstances.models")} aria-label={t("apiInstances.models")}
           spellCheck={false} disabled={busy !== null} className={INPUT} />

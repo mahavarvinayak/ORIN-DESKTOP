@@ -35,4 +35,5 @@ export interface InstanceEndpointInfo {
   claudeBedrock?: ClaudeBedrockInfo;
   codexEndpoint?: CodexEndpointInfo;
   url?: string;
+  keyHint?: string;
 }

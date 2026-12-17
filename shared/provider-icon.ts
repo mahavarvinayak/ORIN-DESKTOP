@@ -1,6 +1,9 @@
 export const PROVIDER_ICON_PRESETS = [
   "openai", "anthropic", "google", "azure", "aws", "xai", "deepseek",
   "meta", "mistral", "qwen", "moonshot", "cohere", "openrouter", "ollama", "zai",
+  "nvidia", "groq", "perplexity", "cerebras", "together", "fireworks", "sambanova",
+  "deepinfra", "huggingface", "sarvam", "minimax", "stepfun", "siliconflow", "novita",
+  "hyperbolic", "nebius", "baseten", "chutes", "cloudflare", "vercel", "lmstudio",
 ] as const;
 
 export type ProviderIconPreset = typeof PROVIDER_ICON_PRESETS[number];
@@ -29,14 +32,50 @@ export const PROVIDER_ICON_LABELS: Record<ProviderIconPreset, string> = {
   openrouter: "OpenRouter",
   ollama: "Ollama",
   zai: "GLM (Z.ai)",
+  nvidia: "NVIDIA NIM",
+  groq: "Groq",
+  perplexity: "Perplexity",
+  cerebras: "Cerebras",
+  together: "Together AI",
+  fireworks: "Fireworks AI",
+  sambanova: "SambaNova",
+  deepinfra: "DeepInfra",
+  huggingface: "Hugging Face",
+  sarvam: "Sarvam AI",
+  minimax: "MiniMax",
+  stepfun: "StepFun",
+  siliconflow: "SiliconFlow",
+  novita: "Novita AI",
+  hyperbolic: "Hyperbolic",
+  nebius: "Nebius",
+  baseten: "Baseten",
+  chutes: "Chutes",
+  cloudflare: "Cloudflare Workers AI",
+  vercel: "Vercel AI Gateway",
+  lmstudio: "LM Studio",
 };
 
 const MODEL_PROVIDER_PRESETS: Readonly<Record<string, ProviderIconPreset>> = {
   openai: "openai", anthropic: "anthropic", google: "google", gemini: "google", "google-vertex": "google", vertex: "google",
   azure: "azure", "azure-openai": "azure", aws: "aws", amazon: "aws", bedrock: "aws", "amazon-bedrock": "aws",
   xai: "xai", "x-ai": "xai", deepseek: "deepseek", meta: "meta", "meta-llama": "meta", mistral: "mistral", mistralai: "mistral",
-  qwen: "qwen", alibaba: "qwen", moonshot: "moonshot", moonshotai: "moonshot", cohere: "cohere", openrouter: "openrouter", ollama: "ollama",
+  qwen: "qwen", alibaba: "qwen", dashscope: "qwen", aliyun: "qwen", moonshot: "moonshot", moonshotai: "moonshot",
+  cohere: "cohere", openrouter: "openrouter", ollama: "ollama",
   zai: "zai", "z-ai": "zai", zhipu: "zai", zhipuai: "zai",
+  nvidia: "nvidia", "nvidia-nim": "nvidia", groq: "groq", perplexity: "perplexity", pplx: "perplexity",
+  cerebras: "cerebras", together: "together", "together-ai": "together", togetherai: "together",
+  fireworks: "fireworks", "fireworks-ai": "fireworks", fireworksai: "fireworks",
+  sambanova: "sambanova", "sambanova-cloud": "sambanova", deepinfra: "deepinfra",
+  huggingface: "huggingface", "hugging-face": "huggingface", hf: "huggingface",
+  sarvam: "sarvam", "sarvam-ai": "sarvam", sarvamai: "sarvam",
+  minimax: "minimax", "mini-max": "minimax", stepfun: "stepfun", "step-fun": "stepfun",
+  siliconflow: "siliconflow", "silicon-flow": "siliconflow",
+  novita: "novita", "novita-ai": "novita", novitaai: "novita",
+  hyperbolic: "hyperbolic", nebius: "nebius", "nebius-ai": "nebius",
+  baseten: "baseten", chutes: "chutes", "chutes-ai": "chutes",
+  cloudflare: "cloudflare", "cloudflare-workers-ai": "cloudflare", "workers-ai": "cloudflare",
+  vercel: "vercel", "vercel-ai-gateway": "vercel", "ai-gateway": "vercel",
+  lmstudio: "lmstudio", "lm-studio": "lmstudio",
 };
 
 /** The preset mark for a model catalog's upstream provider id ("google", "x-ai", "amazon-bedrock"), or null when none fits. */

@@ -95,7 +95,6 @@ export const AI_PROVIDER_PRESETS: readonly AiProviderPreset[] = [
     baseUrl: "https://api.x.ai/v1",
     categories: ["popular"],
     keyPlaceholder: "xai-...",
-    defaultModel: "grok-4.7",
   },
   {
     id: "perplexity",
@@ -368,6 +367,8 @@ export function resolvePresetBaseUrl(preset: AiProviderPreset, templateValue?: s
 /** Drivers kept registered for legacy config compatibility but hidden from UI pickers and listings. */
 export const HIDDEN_DISABLED_DRIVERS: ReadonlySet<string> = new Set([
   "freebuff",
+  "grokAgent",
+  "grokBuild",
 ]);
 
 export function isHiddenDisabledDriver(driverKind: string | undefined | null): boolean {

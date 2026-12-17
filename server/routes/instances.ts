@@ -760,8 +760,9 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
         const instances = persistableInstanceConfigs(result.config);
         if (!result.ok || !Object.hasOwn(instances, instanceId)) return json(res, 404, { error: `unknown instance "${instanceId}"` });
         const entry = instances[instanceId];
-        if ((body.configDir !== undefined && entry.driver !== "claudeAgent") || (body.displayName !== undefined && !["claudeAgent", "codex", "antigravityAgent", "customAcp"].includes(entry.driver))) {
-          return json(res, 400, { error: "Account settings are available for Claude, ChatGPT and Google Gemini (Antigravity) accounts only." });
+        const canRename = ["claudeAgent", "codex", "antigravityAgent", "customAcp"].includes(entry.driver) || (entry.driver === "openai-compat" && isAddedEndpoint(instanceId, entry));
+        if ((body.configDir !== undefined && entry.driver !== "claudeAgent") || (body.displayName !== undefined && !canRename)) {
+          return json(res, 400, { error: "Account settings are available for Claude, ChatGPT, Google Gemini (Antigravity) and added OpenAI-compatible accounts only." });
         }
         if (env !== undefined) {
           if (entry.driver !== "customAcp") return json(res, 400, { error: "Environment variables can be changed here for custom CLI, IDE and ACP engines only." });
@@ -843,7 +844,7 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
       const [, readable] = await Promise.all([registry?.refreshModels(instanceId).catch(() => {}), detectModels(detect)]);
       return json(res, 200, {
         instances: await describeInstances(),
-        ...(readable ? {} : { warning: "Saved. The model list could not be read at this address with this key, so the model picker may show sample models. Check the address and key, or enter the model IDs." }),
+        ...(readable ? {} : { warning: "Saved. The model list could not be read at this address with this key. Check the address and key, or enter the model IDs manually." }),
       });
     }
 

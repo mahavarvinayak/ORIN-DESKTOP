@@ -7,7 +7,9 @@ export interface ReasoningChoices {
   inferred?: boolean;
 }
 
-const MANUAL_CHOICES = ["low", "medium", "high", "xhigh", "max"].map((id) => ({ id, label: id }));
+const toChoices = (ids: readonly string[]): ModelVariantOption[] => ids.map((id) => ({ id, label: id }));
+const STANDARD_INFERRED_CHOICES = toChoices(["low", "medium", "high"]);
+const NON_REASONING_RE = /^(?:o1-(?:mini|preview)|gpt-3\.5|gpt-4(?:o|\.1|-|$)|gpt-[\d.]+-chat(?:$|[-_.])|gemini-1\.|gemini-2\.0-flash(?!-thinking)|qwen2(?:\.5)?|qwen3(?:-coder|.*-instruct)|llama-?[34]|mistral-|gemma-|deepseek-chat$|deepseek-v3(?!.*(?:r1|reasoner|thinking))|kimi-k2-instruct|grok-3(?!-mini))/i;
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 
@@ -53,8 +55,44 @@ export function decodeReasoningEfforts(value: unknown): Record<string, string[]>
   return Object.fromEntries(entries.map(([model, levels]) => [model, [...levels as string[]]]));
 }
 
+/** Verified per-model reasoning effort levels for well-known families when an endpoint omits explicit level metadata. */
+export function knownReasoningChoices(model: string): ModelVariantOption[] | undefined {
+  const bare = model
+    .trim()
+    .toLowerCase()
+    .replace(/^models\//, "")
+    .replace(/:(?:free|extended|nitro|floor|online|latest|exacto)$/i, "");
+  const name = bare.includes("/") ? bare.slice(bare.lastIndexOf("/") + 1) : bare;
+  if (!name || /(?:^|[-_.])chat$/.test(name) || NON_REASONING_RE.test(name)) return undefined;
+
+  if (/^(?:gpt-5\.(?:[2-9]|\d{2})|gpt-5-pro|o3-pro)(?:$|[-_.])/.test(name)) {
+    return toChoices(["low", "medium", "high", "xhigh"]);
+  }
+  if (/^(?:gpt-(?:[5-9]|[1-9]\d)|o1|o[3-9]|gpt-oss)(?:$|[-_.])/.test(name)) {
+    return toChoices(["low", "medium", "high"]);
+  }
+  if (/^grok-3-mini(?:$|[-_.])/.test(name)) {
+    return toChoices(["low", "high"]);
+  }
+  if (/^claude-opus-(?:4[.-][6-9]|[5-9])(?:$|[-_.])/.test(name)) {
+    return toChoices(["low", "medium", "high", "max"]);
+  }
+  if (/^claude-(?:3[.-]7-sonnet|(?:sonnet|opus)-[4-9]|haiku-4[.-][5-9])(?:$|[-_.])/.test(name)) {
+    return toChoices(["low", "medium", "high"]);
+  }
+  if (/^(?:gemini-(?:2\.5|[3-9]|2\.0-flash-thinking)|deepseek-(?:r1|reasoner)|qwq|qwen[34](?:\.|$|-)|kimi-k2[.-](?:thinking|5)|glm-(?:4\.[5-9]|[5-9])|nemotron-3|minimax-m[12])/.test(name)) {
+    return toChoices(["low", "medium", "high"]);
+  }
+  if (/(?:^|[-_.])thinking(?:$|[-_.])|:thinking$/.test(bare)) {
+    return toChoices(["low", "medium", "high"]);
+  }
+  return undefined;
+}
+
 export function advertisedReasoning(row: Record<string, unknown>): ReasoningChoices | undefined {
   const caps = record(row.capabilities);
+  const reasoning = record(row.reasoning);
+  const thinking = record(row.thinking);
   if (row.supports_reasoning_effort === false || caps?.supports_reasoning === false || caps?.supports_reasoning_effort === false) {
     return { choices: [] };
   }
@@ -62,13 +100,24 @@ export function advertisedReasoning(row: Record<string, unknown>): ReasoningChoi
   const nested = params?.includes("reasoning") === true;
   const flat = params?.includes("reasoning_effort") === true;
   const wire = nested === flat ? undefined : nested ? "nested" : "flat";
-  for (const value of [record(row.effort)?.supported_levels, row.reasoning_efforts, row.supported_reasoning_efforts, caps?.reasoning_effort, caps?.reasoning_efforts]) {
+  for (const value of [
+    record(row.effort)?.supported_levels,
+    reasoning?.supported_efforts,
+    reasoning?.effort_levels,
+    thinking?.levels,
+    row.supported_effort_levels,
+    row.reasoning_efforts,
+    row.supported_reasoning_efforts,
+    caps?.reasoning_effort,
+    caps?.reasoning_efforts,
+    caps?.thinking_levels,
+  ]) {
     const parsed = choices(value);
     if (parsed !== undefined) return { choices: parsed, wire };
   }
   if (params && !params.includes("reasoning") && !params.includes("reasoning_effort")) return { choices: [], wire };
   if (row.supports_reasoning_effort === true || caps?.supports_reasoning === true || params?.some((param) => param === "reasoning" || param === "reasoning_effort")) {
-    return { choices: MANUAL_CHOICES, wire, inferred: true };
+    return { choices: STANDARD_INFERRED_CHOICES, wire, inferred: true };
   }
   return undefined;
 }
@@ -90,19 +139,25 @@ export function reasoningChoices(input: {
   catalog: ModelCatalog;
   configured?: Record<string, string[]>;
   metadata: Map<string, ReasoningChoices>;
+  /** Kept for caller compatibility; unknown models no longer receive a blind 5-level fallback. */
   manual: boolean;
   wire: ReasoningWire;
+  /** Preserve the catalog's own probed variants (e.g. Ollama /api/show) without family inference. */
+  preserveCatalogVariants?: boolean;
 }): ReasoningChoices | undefined {
   const advertised = input.metadata.get(input.model);
   const wire = advertised?.wire ?? input.wire;
   if (advertised?.choices.length === 0) return { ...advertised, wire };
   if (input.configured && Object.hasOwn(input.configured, input.model)) {
-    return { choices: input.configured[input.model].map((id) => ({ id, label: id })), wire };
+    return { choices: toChoices(input.configured[input.model]), wire };
   }
-  if (advertised?.inferred && !input.manual && input.catalog.options.find((option) => option.id === input.model)?.variants !== undefined) return undefined;
-  if (advertised) return { ...advertised, wire };
+  if (advertised && !advertised.inferred) return { ...advertised, wire };
+  if (input.preserveCatalogVariants) return undefined;
+  const known = knownReasoningChoices(input.model);
+  if (known) return { choices: known, wire };
+  if (advertised?.inferred) return { ...advertised, wire };
   if (input.catalog.options.find((option) => option.id === input.model)?.variants !== undefined) return undefined;
-  return input.manual ? { choices: MANUAL_CHOICES, wire } : undefined;
+  return undefined;
 }
 
 export function reasoningCatalog(catalog: ModelCatalog, selection: (id: string) => ReasoningChoices | undefined): ModelCatalog {

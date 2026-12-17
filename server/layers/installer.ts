@@ -523,6 +523,7 @@ export function ensureVenv(
 }
 
 export interface PythonInstallOptions {
+  /** @deprecated uv prefers binary wheels by default and rejects `--prefer-binary`. */
   preferBinary?: boolean;
   indexUrl?: string;
 }
@@ -538,9 +539,6 @@ export function installPythonPackages(
     return Promise.resolve({ code: 0, stdout: "", stderr: "", timedOut: false, signal: null });
   }
   const args = ["pip", "install", "--python", venvPath];
-  if (options.preferBinary ?? process.platform === "win32") {
-    args.push("--prefer-binary");
-  }
   const indexUrl = options.indexUrl ?? process.env.ORIN_PIP_INDEX_URL?.trim();
   if (indexUrl) {
     args.push("--default-index", indexUrl);

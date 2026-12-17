@@ -1007,6 +1007,30 @@ const edition = await loadEnterpriseLayer({ dataDir: DATA_DIR, orinHome: orinHom
 console.log(`[orin] edition=${edition.edition} env=${ENVIRONMENT_ID}`);
 
 await registry.load(instanceConfigs(cfg));
+{
+  const retiredIds = new Set<string>();
+  const consider = (instanceId: string | undefined) => {
+    if (!instanceId) return;
+    const inst = registry.get(instanceId);
+    if (!inst || isHiddenDisabledDriver(inst.driverKind)) retiredIds.add(instanceId);
+  };
+  for (const bot of store.bots) {
+    consider(bot.modelSelection?.instanceId);
+    consider(bot.newThreadModel?.instanceId);
+    consider(bot.imageModelSelection?.instanceId);
+    for (const fb of bot.fallback ?? []) consider(fb.instanceId);
+    for (const task of bot.tasks ?? []) consider(task.modelSelection?.instanceId);
+  }
+  if (retiredIds.size > 0) {
+    const replacement = defaultSelection();
+    const moves = store.retireInstances(retiredIds, replacement, {
+      driverKind: replacement.instanceId ? registry.get(replacement.instanceId)?.driverKind : undefined,
+      canWorkOnCloud: false,
+      keepCloud: () => false,
+    });
+    console.log(`[orin] migrated ${moves.length} hidden/missing model reference(s) off ${[...retiredIds].join(", ")}`);
+  }
+}
 bus.attach(registry.instances());
 turnEngine.attachEventFold();
 

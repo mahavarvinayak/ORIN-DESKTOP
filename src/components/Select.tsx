@@ -26,13 +26,16 @@ const SIZES = {
   sm: { select: "py-1.5 pl-2.5 pr-8 text-[13px]", chevron: "right-1.5" },
 } as const;
 
-type SelectProps = Omit<ComponentProps<"select">, "size"> & { variant?: keyof typeof VARIANTS; size?: keyof typeof SIZES };
+type SelectAlign = "start" | "end";
+type SelectSide = "auto" | "top";
+type SelectProps = Omit<ComponentProps<"select">, "size"> & { variant?: keyof typeof VARIANTS; size?: keyof typeof SIZES; align?: SelectAlign; side?: SelectSide };
+type NativeSelectProps = Omit<SelectProps, "variant" | "size" | "className" | "align" | "side">;
 
-type Look = { box: string; width: string; wrapper: string; chevron: string; chevronSize: number; settings: boolean };
+type Look = { box: string; width: string; wrapper: string; chevron: string; chevronSize: number; settings: boolean; align: SelectAlign; side: SelectSide };
 
 /** The one dropdown. With a mouse or trackpad it opens the app's own menu; on a touch screen, the platform's picker.
  * Either way a real `<select>` holds the value, so `name`, `form`, refs and `onChange` work as on a native one. */
-export function Select({ className, variant = "field", size = "md", ...props }: SelectProps) {
+export function Select({ className, variant = "field", size = "md", align = "start", side = "auto", ...props }: SelectProps) {
   // Settings has one select: the ghost one, 160 to 240 wide, so the selects in a card line up on their left edges.
   const settings = Boolean(useContext(SettingsLook));
   if (settings) variant = "ghost";
@@ -45,11 +48,13 @@ export function Select({ className, variant = "field", size = "md", ...props }: 
     chevron: cn("pointer-events-none absolute top-1/2 -translate-y-1/2 text-ink-secondary peer-disabled:opacity-50", ghost ? GHOST.chevron : SIZES[size].chevron),
     chevronSize: ghost ? 12 : 14,
     settings,
+    align,
+    side,
   };
   return touch || props.multiple ? <NativeSelect look={look} props={props} /> : <MenuSelect look={look} props={props} />;
 }
 
-function NativeSelect({ look, props }: { look: Look; props: Omit<SelectProps, "variant" | "size" | "className"> }) {
+function NativeSelect({ look, props }: { look: Look; props: NativeSelectProps }) {
   return (
     <div data-settings-select={look.settings ? "" : undefined} className={look.wrapper}>
       {/* The platform draws the open list (white by default) while the options inherit the skin's ink, so they get the menu colour. */}
@@ -108,15 +113,26 @@ const MENU_MAX_WIDTH = 360;
 type Box = { left: number; right: number; top: number; bottom: number };
 type Size = { width: number; height: number };
 
-/** Below the trigger on its start edge, or above it when there is more room there; `maxHeight` is the room it has. */
-export function dropdownPosition(anchor: Box, menu: Size, viewport: Size, rtl = false): { left: number; top: number; maxHeight: number } {
+/** Below the trigger on its start edge (or end/top when requested and space permits); `maxHeight` is the room it has. */
+export function dropdownPosition(
+  anchor: Box,
+  menu: Size,
+  viewport: Size,
+  rtl = false,
+  align: SelectAlign = "start",
+  side: SelectSide = "auto",
+): { left: number; top: number; maxHeight: number } {
   const below = viewport.height - EDGE_MARGIN - anchor.bottom - ANCHOR_GAP;
   const above = anchor.top - ANCHOR_GAP - EDGE_MARGIN;
-  const down = menu.height <= below || below >= above;
+  const down = side === "top"
+    ? menu.height > above && below > above
+    : menu.height <= below || below >= above;
   const room = Math.max(0, Math.min(MENU_MAX_HEIGHT, down ? below : above));
   const top = down ? anchor.bottom + ANCHOR_GAP : anchor.top - ANCHOR_GAP - Math.min(menu.height, room);
   const maxLeft = Math.max(EDGE_MARGIN, viewport.width - menu.width - EDGE_MARGIN);
-  const left = Math.min(Math.max(rtl ? anchor.right - menu.width : anchor.left, EDGE_MARGIN), maxLeft);
+  const alignEnd = align === "end" ? !rtl : rtl;
+  const preferredLeft = alignEnd ? anchor.right - menu.width : anchor.left;
+  const left = Math.min(Math.max(preferredLeft, EDGE_MARGIN), maxLeft);
   return { left, top, maxHeight: room };
 }
 
@@ -131,7 +147,7 @@ function commit(select: HTMLSelectElement, value: string) {
 const HIDDEN = { visibility: "hidden" } as const;
 const stop = (event: SyntheticEvent) => event.stopPropagation();
 
-function MenuSelect({ look, props }: { look: Look; props: Omit<SelectProps, "variant" | "size" | "className"> }) {
+function MenuSelect({ look, props }: { look: Look; props: NativeSelectProps }) {
   const { id, ref, onFocus, ...native } = props;
   const { title, disabled, "aria-label": ariaLabel, "aria-labelledby": labelledBy, "aria-describedby": describedBy, "aria-invalid": invalid } = native;
   const listId = useId();
@@ -219,7 +235,7 @@ function MenuSelect({ look, props }: { look: Look; props: Omit<SelectProps, "var
       // The menu is fixed, but a transformed ancestor (an animating dialog) moves where its 0,0 is.
       const originLeft = box.left - (parseFloat(list.style.left) || 0);
       const originTop = box.top - (parseFloat(list.style.top) || 0);
-      const at = dropdownPosition(anchor, { width: list.offsetWidth, height: list.offsetHeight }, viewport, rtl);
+      const at = dropdownPosition(anchor, { width: list.offsetWidth, height: list.offsetHeight }, viewport, rtl, look.align, look.side);
       list.style.left = `${at.left - originLeft}px`;
       list.style.top = `${at.top - originTop}px`;
       list.style.maxHeight = `${at.maxHeight}px`;
@@ -237,7 +253,7 @@ function MenuSelect({ look, props }: { look: Look; props: Omit<SelectProps, "var
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", onScroll, true);
     };
-  }, [open]);
+  }, [open, look.align, look.side]);
 
   useLayoutEffect(() => {
     if (open && placed && active >= 0) document.getElementById(optionId(active))?.scrollIntoView?.({ block: "nearest" });

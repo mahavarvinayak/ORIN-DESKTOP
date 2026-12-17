@@ -1,3 +1,5 @@
+import { isChatCapableModel, rankChatModels } from "../../shared/model-filter";
+
 export function filterCustomModels<T extends { id: string; label: string; provider?: string }>(
   options: readonly T[],
   query: string,
@@ -30,6 +32,7 @@ export function suggestedModels<T extends { id: string }>(
   currentId: string | undefined,
   limit = 5,
 ): T[] {
+  if (limit <= 0) return [];
   const picked: T[] = [];
   const seen = new Set<string>();
   const add = (option: T | undefined) => {
@@ -38,7 +41,9 @@ export function suggestedModels<T extends { id: string }>(
     picked.push(option);
   };
   add(currentId ? options.find((option) => option.id === currentId) : undefined);
-  add(options.find((option) => option.id === defaultId));
-  for (const option of options) add(option);
+  const defaultOption = defaultId ? options.find((option) => option.id === defaultId) : undefined;
+  if (defaultOption && isChatCapableModel(defaultOption.id)) add(defaultOption);
+  const ranked = rankChatModels(options);
+  for (const option of ranked) add(option);
   return picked;
 }
