@@ -12,6 +12,7 @@ export interface IcpWireProfile {
   offer: string;
   valueProp: string;
   triggers: string[];
+  exclusions?: string[];
   notes?: string;
 }
 
@@ -33,8 +34,15 @@ export function toWireIcp(profile: IcpProfile): IcpWireProfile {
     valueProp: profile.valueProp,
     triggers: profile.triggers,
   };
+  const exclusions = profile.exclusions.map((item) => item.trim()).filter(Boolean);
   const notes = profile.notes.trim();
-  return notes ? { ...wire, notes } : wire;
+  return {
+    ...wire,
+    offer: profile.offer.trim(),
+    valueProp: profile.valueProp.trim(),
+    ...(exclusions.length > 0 ? { exclusions } : {}),
+    ...(notes ? { notes } : {}),
+  };
 }
 
 export function fromWireIcp(value: unknown): IcpProfile | null {

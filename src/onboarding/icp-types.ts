@@ -46,6 +46,7 @@ export const GEOGRAPHIES = [
   "North America",
   "Europe",
   "United Kingdom",
+  "India",
   "Asia Pacific",
   "Latin America",
   "Middle East",
@@ -61,6 +62,7 @@ export interface IcpProfile {
   offer: string;
   valueProp: string;
   triggers: string[];
+  exclusions: string[];
   notes: string;
 }
 
@@ -68,7 +70,7 @@ export type IcpField = keyof IcpProfile;
 export type IcpErrors = Partial<Record<IcpField, string>>;
 
 export const ICP_FIELDS: readonly IcpField[] = [
-  "roles", "industries", "companySize", "geography", "offer", "valueProp", "triggers", "notes",
+  "roles", "industries", "companySize", "geography", "offer", "valueProp", "triggers", "exclusions", "notes",
 ];
 
 export function createEmptyIcpProfile(): IcpProfile {
@@ -80,6 +82,7 @@ export function createEmptyIcpProfile(): IcpProfile {
     offer: "",
     valueProp: "",
     triggers: [],
+    exclusions: [],
     notes: "",
   };
 }
@@ -92,14 +95,37 @@ export function isEmptyIcpProfile(profile: IcpProfile): boolean {
 }
 
 /** The fields a person must fill before the ICP step can continue, with one plain sentence per problem. */
+export const ICP_MAX_EXCLUSIONS = 12;
+
 export function validateIcp(profile: IcpProfile): IcpErrors {
   const errors: IcpErrors = {};
   if (profile.roles.length === 0) errors.roles = "Pick at least one role.";
+  else if (profile.roles.length > 8) errors.roles = "Pick at most 8 roles.";
   if (profile.industries.length === 0) errors.industries = "Pick at least one industry.";
+  else if (profile.industries.length > 5) errors.industries = "Pick at most 5 industries.";
   if (!profile.companySize) errors.companySize = "Pick a company size.";
-  if (!profile.offer.trim()) errors.offer = "Say what you sell.";
-  if (!profile.valueProp.trim()) errors.valueProp = "Say why customers pick it.";
+  if (profile.geography.length === 0) errors.geography = "Pick or add at least one country or region.";
+  const offer = profile.offer.trim();
+  if (!offer) errors.offer = "Say what you sell.";
+  else if (offer.length < 12) errors.offer = "Write at least 12 characters so ORIN has enough detail.";
+  else if (offer.length > 500) errors.offer = "Keep this under 500 characters.";
+  const valueProp = profile.valueProp.trim();
+  if (!valueProp) errors.valueProp = "Say why customers pick it.";
+  else if (valueProp.length < 12) errors.valueProp = "Write at least 12 characters so ORIN has enough detail.";
+  else if (valueProp.length > 500) errors.valueProp = "Keep this under 500 characters.";
+  if (profile.triggers.length > 8) errors.triggers = "Pick at most 8 buying triggers.";
+  if (profile.exclusions.length > ICP_MAX_EXCLUSIONS) errors.exclusions = `Add at most ${ICP_MAX_EXCLUSIONS} exclusions.`;
   return errors;
+}
+
+/** Compact one-line summary for Settings rows. */
+export function formatIcpSummary(profile: IcpProfile): string {
+  const audience = [...profile.roles.slice(0, 3), ...profile.industries.slice(0, 2)].join(", ");
+  const size = COMPANY_SIZES.find((item) => item.value === profile.companySize)?.label ?? profile.companySize;
+  const geo = profile.geography.slice(0, 3).join(", ");
+  const head = [audience, size, geo].filter(Boolean).join(" · ");
+  const offer = profile.offer.trim();
+  return [head, offer].filter(Boolean).join(" — ");
 }
 
 export function isIcpValid(profile: IcpProfile): boolean {
@@ -135,6 +161,7 @@ export function parseIcpProfile(value: unknown): IcpProfile | null {
     offer: text(record.offer),
     valueProp: text(record.valueProp),
     triggers: stringList(record.triggers),
+    exclusions: stringList(record.exclusions),
     notes: text(record.notes),
   };
 }

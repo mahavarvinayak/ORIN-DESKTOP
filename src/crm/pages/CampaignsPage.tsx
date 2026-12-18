@@ -353,8 +353,8 @@ export function CampaignsPage() {
     <div className="flex min-h-0 flex-col">
       <PageHeader
         title="Campaigns"
-        description="Outreach sequences, their send pacing and how many messages go out per day."
-        meta={<span>{campaigns.length} campaigns</span>}
+        description="Group enrolled leads into paced email sequences with a wait window and daily send limit. LinkedIn outreach stays manual in ORIN v1."
+        meta={<span>{campaigns.length} {campaigns.length === 1 ? "campaign" : "campaigns"}</span>}
         actions={
           editingId !== null ? (
             <button type="button" className="ui-button ui-button-sm" onClick={cancelEdit}>
@@ -410,7 +410,7 @@ export function CampaignsPage() {
                 ))}
               </select>
             </label>
-            <label className="flex flex-col gap-1 text-[12px] text-ink-secondary">
+            <label title="Minimum wait in minutes between sends" className="flex flex-col gap-1 text-[12px] text-ink-secondary">
               Drip min (min)
               <input
                 type="number"
@@ -421,7 +421,7 @@ export function CampaignsPage() {
                 className="h-8 rounded-lg border border-hairline bg-inset px-2.5 text-[13px] text-ink tabular-nums focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[12px] text-ink-secondary">
+            <label title="Maximum wait in minutes between sends" className="flex flex-col gap-1 text-[12px] text-ink-secondary">
               Drip max (min)
               <input
                 type="number"
@@ -432,7 +432,7 @@ export function CampaignsPage() {
                 className="h-8 rounded-lg border border-hairline bg-inset px-2.5 text-[13px] text-ink tabular-nums focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
               />
             </label>
-            <label className="flex flex-col gap-1 text-[12px] text-ink-secondary">
+            <label title="Maximum emails sent per day from this campaign" className="flex flex-col gap-1 text-[12px] text-ink-secondary">
               Daily cap
               <input
                 type="number"
@@ -490,12 +490,18 @@ export function CampaignsPage() {
             error={list.error?.message ?? null}
             onRetry={list.refresh}
             onRowClick={startEdit}
-            emptyTitle="No campaigns match"
-            emptyDescription="Create a campaign above, or clear the filters to see them all."
+            emptyTitle={campaigns.length === 0 ? "No email campaigns yet" : "No campaigns match"}
+            emptyDescription={
+              campaigns.length === 0
+                ? "Create a campaign above, then click Enroll to add qualified opportunities with a paced daily send cap."
+                : "Try adjusting your search or status filters to see all campaigns."
+            }
             emptyAction={
-              <button type="button" onClick={clearFilters} className="ui-button ui-button-sm">
-                Clear filters
-              </button>
+              search.length > 0 || statuses.size > 0 ? (
+                <button type="button" onClick={clearFilters} className="ui-button ui-button-sm">
+                  Clear filters
+                </button>
+              ) : undefined
             }
             initialSort={{ columnId: "created", direction: "desc" }}
             busyRowIds={

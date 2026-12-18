@@ -657,7 +657,7 @@ const HTTPS_SCHEME = "https:" + "//";
 
 const PLACEHOLDER_WORD_RE = /\b(?:unconfirmed|unknown|unnamed|placeholder|surname|tbd|tba|n\/a|pending|none|null|redacted|anonymous|test user|john doe|jane doe|example person|sample lead)\b/iu;
 const ROLE_ONLY_NAME_RE = /^(?:founder|co[-\s]?founder|ceo|cto|cmo|coo|cfo|cro|cpo|owner|director|manager|head|vp|vice president|partner|managing partner|admin|team|info|contact|sales|support|hello|marketing|hr|hiring manager|decision maker|recruiter|lead)$/iu;
-const BRACKET_PLACEHOLDER_RE = /[()\[\]{}][^()\[\]{}]*(?:unconfirmed|unknown|tbd|placeholder|last name|first name|surname|verify|missing|\?)[^()\[\]{}]*[()\[\]{}]/iu;
+const BRACKET_PLACEHOLDER_RE = /[()[\]{}][^()[\]{}]*(?:unconfirmed|unknown|tbd|placeholder|last name|first name|surname|verify|missing|\?)[^()[\]{}]*[()[\]{}]/iu;
 
 /** True when a proposed person name looks like a placeholder rather than a real named contact. */
 export function isPlaceholderPersonName(raw: string): boolean {

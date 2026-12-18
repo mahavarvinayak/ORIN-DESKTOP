@@ -23,6 +23,7 @@ type IcpContent = Omit<IcpProfile, "updatedAt">;
 const ROLES = { min: 1, max: 8 } as const;
 const INDUSTRIES = { min: 1, max: 5 } as const;
 const TRIGGERS = { min: 0, max: 8 } as const;
+const EXCLUSIONS = { min: 0, max: 12 } as const;
 const LONG_TEXT = { min: 12, max: 500 } as const;
 
 function asRecord(input: unknown): Record<string, unknown> | null {
@@ -91,6 +92,12 @@ function validateContent(input: unknown): { ok: true; value: IcpContent } | { ok
   const valueProp = boundedText(source, "valueProp", LONG_TEXT.min, LONG_TEXT.max, errors);
   const triggers = stringList(source.triggers, "triggers", TRIGGERS.min, TRIGGERS.max, errors);
 
+  let exclusions: string[] | undefined;
+  if (source.exclusions !== undefined) {
+    const parsed = stringList(source.exclusions, "exclusions", EXCLUSIONS.min, EXCLUSIONS.max, errors);
+    if (parsed.length > 0) exclusions = parsed;
+  }
+
   let notes: string | undefined;
   if (source.notes !== undefined) {
     if (typeof source.notes !== "string") {
@@ -103,7 +110,7 @@ function validateContent(input: unknown): { ok: true; value: IcpContent } | { ok
   if (Object.keys(errors).length > 0) return { ok: false, errors };
   return {
     ok: true,
-    value: { roles, industries, companySize, geography: { countries }, offer, valueProp, triggers, ...(notes === undefined ? {} : { notes }) },
+    value: { roles, industries, companySize, geography: { countries }, offer, valueProp, triggers, ...(exclusions === undefined ? {} : { exclusions }), ...(notes === undefined ? {} : { notes }) },
   };
 }
 

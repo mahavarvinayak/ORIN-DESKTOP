@@ -34,6 +34,17 @@ import { SettingRow, SettingsGroup, SettingsRows } from "../../SettingsPrimitive
 import { ThemeRow } from "../../ThemeRow";
 import { KeysPage } from "../../keys/KeysPage";
 import { UniversalApiConnectCard } from "../../UniversalApiConnectCard";
+import { fetchIcp, saveIcp } from "@/onboarding/icp-api";
+import {
+  createEmptyIcpProfile,
+  formatIcpSummary,
+  ICP_FIELDS,
+  isIcpValid,
+  validateIcp,
+  type IcpField,
+  type IcpProfile,
+} from "@/onboarding/icp-types";
+import { IcpFormFields } from "@/onboarding/steps/IcpStep";
 
 export function OrinEnginesPage() {
   return (
@@ -399,27 +410,141 @@ export function OrinEmailLinkedInPage() {
 }
 
 export function OrinCrmLayersPage() {
-  const [icpSummary, setIcpSummary] = useState("");
+  const [savedIcp, setSavedIcp] = useState<IcpProfile | null>(null);
+  const [draft, setDraft] = useState<IcpProfile>(() => createEmptyIcpProfile());
   const [icpLoaded, setIcpLoaded] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [touched, setTouched] = useState<Partial<Record<IcpField, boolean>>>({});
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
-    void api<{ icp?: { targetBuyer?: string; offer?: string } | null }>("/api/icp")
+    let active = true;
+    void fetchIcp()
       .then((res) => {
-        if (res?.icp) {
-          setIcpSummary([res.icp.targetBuyer, res.icp.offer].filter(Boolean).join(" — "));
+        if (!active) return;
+        if (res.ok) {
+          setSavedIcp(res.profile);
+          setDraft(res.profile ?? createEmptyIcpProfile());
+        } else {
+          setNotice({ ok: false, text: res.error });
         }
         setIcpLoaded(true);
       })
-      .catch(() => setIcpLoaded(true));
+      .catch(() => {
+        if (!active) return;
+        setNotice({ ok: false, text: "Couldn't load your saved ICP." });
+        setIcpLoaded(true);
+      });
+    return () => { active = false; };
   }, []);
+
+  const icpSummary = savedIcp ? formatIcpSummary(savedIcp) : "";
+  const errors = validateIcp(draft);
+  const touch = (field: IcpField) => setTouched((cur) => ({ ...cur, [field]: true }));
+
+  const toggleEdit = () => {
+    setNotice(null);
+    if (editing) {
+      setDraft(savedIcp ?? createEmptyIcpProfile());
+      setTouched({});
+      setEditing(false);
+      return;
+    }
+    setDraft(savedIcp ?? createEmptyIcpProfile());
+    setTouched({});
+    setEditing(true);
+  };
+
+  const handleSave = async () => {
+    if (saving) return;
+    if (!isIcpValid(draft)) {
+      const all: Partial<Record<IcpField, boolean>> = {};
+      for (const field of ICP_FIELDS) all[field] = true;
+      setTouched(all);
+      setNotice({ ok: false, text: "Please finish the highlighted fields before saving." });
+      return;
+    }
+    setSaving(true);
+    setNotice(null);
+    try {
+      const res = await saveIcp(draft);
+      if (res.ok) {
+        setSavedIcp(draft);
+        setEditing(false);
+        setTouched({});
+        setNotice({ ok: true, text: "Saved. Applies to your next chat and new lead scores." });
+      } else {
+        setNotice({ ok: false, text: res.error });
+      }
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : "Couldn't save your ICP." });
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
       <SettingsGroup label="Ideal Customer Profile (ICP)" block="crm-icp">
         <SettingsRows>
-          <SettingRow title="Saved Target ICP" subtitle={icpLoaded ? (icpSummary || "Set up during onboarding or update anytime in chat") : "Loading..."}>
-            <Target size={16} className="text-ink-secondary" />
+          <SettingRow
+            title="Saved Target ICP"
+            subtitle={icpLoaded ? (icpSummary || "No ICP saved yet. Click Set up to guide lead research and scoring.") : "Loading..."}
+          >
+            <button
+              type="button"
+              disabled={!icpLoaded || saving}
+              onClick={toggleEdit}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-hairline/60 bg-raised/60 px-3 py-1.5 text-[12px] font-medium text-ink hover:bg-raised disabled:opacity-50"
+            >
+              <Target size={13} aria-hidden="true" />
+              {editing ? "Close" : savedIcp ? "Edit" : "Set up"}
+              {editing ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+            </button>
           </SettingRow>
+          {notice && !editing ? (
+            <div className={cn("px-4 py-2 text-[12px]", notice.ok ? "text-success" : "text-danger")}>
+              {notice.text}
+            </div>
+          ) : null}
+          {editing ? (
+            <div className="px-4 py-4">
+              <IcpFormFields
+                profile={draft}
+                onChange={setDraft}
+                errors={errors}
+                touched={touched}
+                onTouch={touch}
+                idPrefix="settings-icp"
+                compact
+              />
+              {notice ? (
+                <p role="alert" className={cn("mt-3 text-[12px]", notice.ok ? "text-success" : "text-danger")}>
+                  {notice.text}
+                </p>
+              ) : null}
+              <div className="mt-4 flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSave()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-50"
+                >
+                  {saving ? <Loader2 size={13} className="animate-spin" /> : null}
+                  {saving ? "Saving..." : "Save ICP"}
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={toggleEdit}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-hairline/60 px-3 py-1.5 text-[12px] font-medium text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : null}
         </SettingsRows>
       </SettingsGroup>
       <LayersSection />
@@ -449,7 +574,7 @@ function AppUpdatesRow() {
   const status = updater?.status ?? "idle";
   const busy = status === "checking" || status === "downloading" || status === "preparing" || status === "installing";
   let subtitle = unconfigured
-    ? UPDATES_DISABLED_MESSAGE
+    ? `${UPDATES_DISABLED_MESSAGE.replace(/\.$/, "")}. Install newer releases manually unless an update feed URL is configured at build time.`
     : updater === null
       ? "Checking update settings..."
       : "Checks automatically when a release feed is configured";
@@ -670,9 +795,15 @@ export function OrinLicenseDiagnosticsPage() {
             <span className="font-mono text-[12px] text-ink-secondary">{health?.version ?? "0.1.0"}</span>
           </SettingRow>
           <AppUpdatesRow />
-          <SettingRow title="Server Process PID" subtitle={`Isolated loopback engine on port ${window.location.port || "9899"}`}>
-            <span className="font-mono text-[12px] text-ink-secondary">{health?.pid ?? "running"}</span>
-          </SettingRow>
+          <details className="px-4 py-2.5 text-[12px] text-ink-secondary">
+            <summary className="cursor-pointer select-none font-medium text-ink-secondary hover:text-ink">
+              Technical diagnostics
+            </summary>
+            <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-1 font-mono text-[11px] text-ink-tertiary">
+              <span>Process PID: {health?.pid ?? "running"}</span>
+              <span>Local port: {window.location.port || "9899"}</span>
+            </div>
+          </details>
         </SettingsRows>
       </SettingsGroup>
     </div>

@@ -5,20 +5,15 @@ import {
   ArrowDownToLine,
   Check,
   Info,
-  HelpCircle,
   Keyboard,
   LifeBuoy,
   Loader2,
   LogOut,
-  MessageSquare,
-  Sparkles,
   FolderTree,
   RefreshCw,
-  Rocket,
   Settings as SettingsIcon,
   UserPlus,
   UserRound,
-  UsersRound,
 } from "lucide-react";
 
 import { accountMenuItems, AccountsSheet, useAccounts } from "./AccountMenu";
@@ -38,7 +33,7 @@ import { cn } from "@/lib/cn";
 import { activeLocale, t } from "@/lib/i18n";
 import { profileInitials, profileLabel } from "@/lib/profile-name";
 import { useTeamPeople } from "@/state/team-people";
-import { FEEDBACK_URL, HELP_CENTER_URL, RELEASES_URL, appVersion, openExternalLink } from "@/lib/app-links";
+import { appVersion, openExternalLink } from "@/lib/app-links";
 import { shortcutLabel } from "./ShortcutHint";
 import { profileForSession, readSessionState, type SessionState } from "@/lib/session";
 
@@ -237,7 +232,7 @@ export function useServerUpdateItem(enabled: boolean): UpdateEntry | null {
   };
 }
 
-export function toolMenuItems({ activeView, onTeamMap, onCreateTeam, onTeamFiles, archived }: {
+export function toolMenuItems({ activeView, onCreateTeam, onTeamFiles, archived }: {
   activeView: string;
   automationsNeedYou?: boolean;
   onAutomations?: () => void;
@@ -252,7 +247,6 @@ export function toolMenuItems({ activeView, onTeamMap, onCreateTeam, onTeamFiles
   archived?: ArchivedBots;
 }): SidebarMenuItem[] {
   return [
-    ...(onTeamMap ? [{ key: "team-map", label: t("sidebar.nav.teamMap"), icon: <UsersRound size={16} />, active: activeView === "team-map", onSelect: onTeamMap }] : []),
     ...(onCreateTeam ? [{ key: "create-team", label: t("sidebar.menu.createTeam"), icon: <UserPlus size={16} />, onSelect: onCreateTeam }] : []),
     ...(onTeamFiles ? [{ key: "team-files", label: t("sidebar.nav.teamFiles"), icon: <FolderTree size={16} />, active: activeView === "team-files", onSelect: onTeamFiles }] : []),
     ...(archived?.count ? [{ key: "archived", label: t("sidebar.archived.title"), icon: <Archive size={16} />, value: String(archived.count), onSelect: archived.open }] : []),
@@ -337,20 +331,17 @@ export interface AccountHeader {
 export interface HelpActions {
   onShortcuts: () => void;
   onAbout: () => void;
-  onHelp: () => void;
-  onFeedback: () => void;
+  onHelp?: () => void;
+  onFeedback?: () => void;
   onWhatsNew?: () => void;
 }
 
-/** Help's rows, in the account menu's Help submenu on a phone and behind the sidebar's Help button elsewhere. */
-export function helpMenuItems({ update, onShortcuts, onAbout, onHelp, onFeedback, onWhatsNew }: HelpActions & { update: SidebarMenuItem | null }): SidebarMenuItem[] {
+/** Help's rows, trimmed to Keyboard shortcuts, an actionable update row when configured, and About. */
+export function helpMenuItems({ update, onShortcuts, onAbout }: HelpActions & { update: SidebarMenuItem | null }): SidebarMenuItem[] {
   return [
-    { key: "help", label: t("sidebar.menu.help"), icon: <HelpCircle size={16} />, onSelect: onHelp },
-    ...(onWhatsNew ? [{ key: "whats-new", label: t("sidebar.menu.whatsNew"), icon: <Sparkles size={16} />, onSelect: onWhatsNew }] : []),
     { key: "shortcuts", label: t("sidebar.menu.shortcuts"), icon: <Keyboard size={16} />, trailing: keyHint(shortcutLabel("shortcuts-cheat-sheet")), onSelect: onShortcuts },
-    { key: "feedback", label: t("sidebar.menu.feedback"), icon: <MessageSquare size={16} />, onSelect: onFeedback },
     ...(update ? [{ ...update, separatorBefore: true }] : []),
-    { key: "about", label: t("sidebar.menu.aboutApp", { app: productName() }), icon: <Info size={16} />, separatorBefore: !update, onSelect: onAbout },
+    { key: "about", label: t("sidebar.menu.aboutApp", { app: productName() }), icon: <Info size={16} />, separatorBefore: true, onSelect: onAbout },
   ];
 }
 
@@ -367,9 +358,6 @@ export function profileMenuItems({
   onSettings,
   onShortcuts,
   onAbout,
-  onHelp,
-  onFeedback,
-  onWhatsNew,
   signOut = null,
   signOutElsewhere = null,
   sidebarShortcuts = false,
@@ -387,8 +375,8 @@ export function profileMenuItems({
   onSettings: () => void;
   onShortcuts: () => void;
   onAbout: () => void;
-  onHelp: () => void;
-  onFeedback: () => void;
+  onHelp?: () => void;
+  onFeedback?: () => void;
   onWhatsNew?: () => void;
   /** the last row while someone is signed in, where signing out can work from this page */
   signOut?: (() => void) | null;
@@ -404,12 +392,11 @@ export function profileMenuItems({
     attention: false,
     trailing: <span className="ui-button ui-button-sm ui-button-primary pointer-events-none flex h-6 shrink-0 items-center rounded-full px-2.5 text-[12px] font-medium">{updateTop.action}</span>,
   } : null;
-  const help = helpMenuItems({ update: raised ? null : update, onShortcuts, onAbout, onHelp, onFeedback, onWhatsNew });
+  const help = helpMenuItems({ update: raised ? null : update, onShortcuts, onAbout });
   const account: SidebarMenuItem = { key: "account", label: header.name, subtitle: header.line, icon: header.avatar, large: true, chevron: true, onSelect: header.onOpen };
   const inviting: SidebarMenuItem | null = invite ? { key: "invite", label: t("sidebar.invitePeople"), icon: <UserPlus size={16} />,
     trailing: <ArrowUpRight size={12} aria-hidden="true" className="text-ink-tertiary" />, onSelect: invite } : null;
   const settings: SidebarMenuItem = { key: "settings", label: t("sidebar.menu.settings"), icon: <SettingsIcon size={16} />, trailing: settingsKeyHint(), onSelect: onSettings };
-  const setup: SidebarMenuItem = { key: "run-setup", label: t("sidebar.menu.runSetup"), icon: <Rocket size={16} />, onSelect: openOnboarding };
   const support: SidebarMenuItem | null = sidebarShortcuts ? null : { key: "support", label: t("sidebar.menu.helpShort"), icon: <LifeBuoy size={16} />, submenu: help, onSelect: () => {} };
   const present = (...items: Array<SidebarMenuItem | null | false>) => items.filter((item): item is SidebarMenuItem => Boolean(item));
   const out: SidebarMenuItem[] = [...accounts.filter((item) => item.key !== "accounts-sign-out"),
@@ -420,8 +407,8 @@ export function profileMenuItems({
       : accounts.filter((item) => item.key === "accounts-sign-out"))];
   // Simple's own places follow Settings; both modes end with Help, then Sign out.
   const groups = simple
-    ? [present(raised), present(account, inviting), present(settings, setup), simple.tools, present(switchPlace), present(support), out]
-    : [present(raised), present(account, inviting), present(settings, setup), present(switchPlace, support), out];
+    ? [present(raised), present(account, inviting), present(settings), simple.tools, present(switchPlace), present(support), out]
+    : [present(raised), present(account, inviting), present(settings), present(switchPlace, support), out];
   return groups.filter((group) => group.length > 0)
     .flatMap((group, at) => group.map((item, index) => (at > 0 && index === 0 ? { ...item, separatorBefore: true } : item)));
 }
@@ -473,9 +460,6 @@ export function useHelpActions(refocus: () => void): { actions: HelpActions; dia
         dispatch({ type: "toggleShortcuts", open: true });
       },
       onAbout: () => setAboutOpen(true),
-      onHelp: () => void openExternalLink(HELP_CENTER_URL),
-      onFeedback: () => void openExternalLink(FEEDBACK_URL),
-      onWhatsNew: () => void openExternalLink(RELEASES_URL),
     },
     dialog: aboutOpen ? <AboutDialog open onClose={() => setAboutOpen(false)} /> : null,
   };
@@ -512,9 +496,10 @@ export function SidebarProfileMenu({ iconOnly = false, rail = false, circle = fa
   const openSettings = (section: AppSettingsSection) => dispatch({ type: "toggleAppSettings", open: true, section });
   const accounts = useAccounts();
 
+  const visibleUpdate = update && update.phase !== "unconfigured" ? update : null;
   const items = profileMenuItems({
-    update: update?.item ?? null,
-    updateTop: simpleUpdateTop(update),
+    update: visibleUpdate?.item ?? null,
+    updateTop: simpleUpdateTop(visibleUpdate),
     header: teamName !== null ? {
       name: teamName,
       line: [teamRole ? teamRole : "", name].filter(Boolean).join(" · "),
@@ -532,7 +517,6 @@ export function SidebarProfileMenu({ iconOnly = false, rail = false, circle = fa
     ...(account || (circle && !advancedMode) ? { simple: {
       tools: toolMenuItems({
         activeView,
-        onTeamMap: () => dispatch({ type: "showTeamMap" }),
         onCreateTeam: undefined,
         onTeamFiles: hasTeam ? () => dispatch({ type: "showTeamFiles" }) : undefined,
         archived: account?.archived,

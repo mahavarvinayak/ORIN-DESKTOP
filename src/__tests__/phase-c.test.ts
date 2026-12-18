@@ -164,7 +164,7 @@ describe("Phase C3: Profile menu trim & skillBurgerEnabled default", () => {
     expect(skillBurgerEnabled({ features: { skillBurger: true } })).toBe(true);
   });
 
-  it("omits Automations, Published apps, and Skill Burgers from toolMenuItems while keeping Team map", () => {
+  it("omits Automations, Published apps, Skill Burgers, and Team map from toolMenuItems", () => {
     const noop = () => {};
     const items = toolMenuItems({
       activeView: "chat",
@@ -177,7 +177,8 @@ describe("Phase C3: Profile menu trim & skillBurgerEnabled default", () => {
       archived: { count: 2, open: noop },
     });
     const keys = items.map((item) => item.key);
-    expect(keys).toEqual(["team-map", "team-files", "archived"]);
+    expect(keys).toEqual(["team-files", "archived"]);
+    expect(keys).not.toContain("team-map");
     expect(keys).not.toContain("automations");
     expect(keys).not.toContain("published-apps");
     expect(keys).not.toContain("skill-burgers");
@@ -189,6 +190,7 @@ describe("Phase C3: Profile menu trim & skillBurgerEnabled default", () => {
     expect(src).not.toContain("onPublishedApps:");
     expect(src).not.toContain("onSkillBurgers:");
     expect(src).not.toContain("onAutomations:");
+    expect(src).not.toContain("onTeamMap:");
   });
 });
 

@@ -315,13 +315,15 @@ describe("Phase D: unified 17-item post-v1 regression matrix", () => {
       onTeamFiles: noop,
       archived: { count: 1, open: noop },
     }).map((item) => item.key);
-    expect(keys).toEqual(["team-map", "team-files", "archived"]);
+    expect(keys).toEqual(["team-files", "archived"]);
+    expect(keys).not.toContain("team-map");
 
     const profileSrc = readRepo("src/components/SidebarProfileMenu.tsx");
     expect(profileSrc).toContain("const needsYou = false;");
     expect(profileSrc).not.toContain("onPublishedApps:");
     expect(profileSrc).not.toContain("onSkillBurgers:");
     expect(profileSrc).not.toContain("onAutomations:");
+    expect(profileSrc).not.toContain("onTeamMap:");
   });
 
   it("Item 7: hides grokAgent/grokBuild/freebuff, drops grok-4.7 defaults, and migrates retired instances", () => {

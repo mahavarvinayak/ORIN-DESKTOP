@@ -62,11 +62,33 @@ export function currentIcpRankingText(): string {
   return current().terms;
 }
 
+const BAKED_ICP_HEADING = "Your ideal customer (ICP), so you aim your work at the people who actually buy:";
+
+/** Removes a previously baked static ICP block from a bot soul so live ICP context stays authoritative. */
+export function stripBakedIcpBlock(soul: string): string {
+  if (!soul.includes(BAKED_ICP_HEADING)) return soul;
+  const lines = soul.split(/\r?\n/);
+  const out: string[] = [];
+  let skipping = false;
+  for (const line of lines) {
+    if (!skipping && line.trim() === BAKED_ICP_HEADING) {
+      skipping = true;
+      continue;
+    }
+    if (skipping) {
+      if (line.trim() === "" || line.startsWith("- ")) continue;
+      skipping = false;
+    }
+    out.push(line);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 /** A compact prompt block naming who the person sells to. Empty for no profile, so callers can drop it. */
 export function icpPromptBlock(icp: IcpProfile | null): string {
   if (icp === null) return "";
   const lines = [
-    "Your ideal customer (ICP), so you aim your work at the people who actually buy:",
+    BAKED_ICP_HEADING,
     `- Roles: ${icp.roles.join(", ")}`,
     `- Industries: ${icp.industries.join(", ")}`,
     `- Company size: ${icp.companySize}`,
@@ -75,6 +97,9 @@ export function icpPromptBlock(icp: IcpProfile | null): string {
     `- Value proposition: ${icp.valueProp}`,
   ];
   if (icp.triggers.length > 0) lines.push(`- Buying triggers: ${icp.triggers.join(", ")}`);
+  if (icp.exclusions && icp.exclusions.length > 0) lines.push(`- Exclusions (avoid): ${icp.exclusions.join(", ")}`);
+  const notes = icp.notes?.trim();
+  if (notes) lines.push(`- Notes: ${notes}`);
   return `\n\n${lines.join("\n")}\n`;
 }
 

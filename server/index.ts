@@ -43,7 +43,6 @@ import { ProviderRegistry } from "./harness/registry.ts";
 import { createMcpConfig } from "./host/mcp-config.ts";
 import { messagePages } from "./host/message-pages.ts";
 import { createAutomaticThreadTitles } from "./host/thread-titles.ts";
-import { readIcpProfile } from "./icp-context.ts";
 import { getLayers } from "./layers/index.ts";
 import { publishListenUrl } from "./listen-url.ts";
 import { McpOAuthManager } from "./mcp-oauth.ts";
@@ -1089,7 +1088,7 @@ const edition = await loadEnterpriseLayer({ dataDir: DATA_DIR, orinHome: orinHom
 console.log(`[orin] edition=${edition.edition} env=${ENVIRONMENT_ID}`);
 
 turnEngine.attachEventFold();
-ensureOrinStarterAgents(store, { icp: readIcpProfile() });
+ensureOrinStarterAgents(store, { icp: null });
 
 const server = createServer(handleRequest);
 upgrades.attach(server, handleRequest);

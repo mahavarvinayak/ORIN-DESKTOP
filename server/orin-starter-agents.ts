@@ -1,6 +1,6 @@
 import { getLayers, indexLayerSkills } from "./layers/index.ts";
 import { loadConfig, saveConfig } from "./config.ts";
-import { currentIcpPrompt, icpPromptBlock } from "./icp-context.ts";
+import { icpPromptBlock, stripBakedIcpBlock } from "./icp-context.ts";
 import type { IcpProfile } from "./icp.ts";
 import type { BotRecord, Store } from "./store.ts";
 
@@ -209,10 +209,20 @@ export function ensureOrinStarterAgents(
     }
   }
 
+  // Strip legacy baked-in static ICP blocks from starter bots so live per-turn ICP stays authoritative
+  const starterNames = new Set(ORIN_STARTER_AGENTS.map((preset) => preset.name.toLowerCase()));
+  for (const bot of store.bots) {
+    if (!bot.soul || !starterNames.has(bot.name.trim().toLowerCase())) continue;
+    const cleaned = stripBakedIcpBlock(bot.soul);
+    if (cleaned === bot.soul) continue;
+    if (store.patchBot) store.patchBot(bot.id, { soul: cleaned });
+    else bot.soul = cleaned;
+  }
+
   const marker = options.marker ?? configMarker();
   if (marker.read() || store.bots.length > 0) return [];
   const availableSkills = options.skills ?? starterLayerSkillNames();
-  const icp = (options.icp === undefined ? currentIcpPrompt() : icpPromptBlock(options.icp)).trim();
+  const icp = options.icp ? icpPromptBlock(options.icp).trim() : "";
   const takenNames = new Set(store.bots.map((bot) => bot.name.trim().toLowerCase()));
   const created: BotRecord[] = [];
   for (const preset of ORIN_STARTER_AGENTS) {

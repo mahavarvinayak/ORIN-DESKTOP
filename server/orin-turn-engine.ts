@@ -55,7 +55,7 @@ import { acceptedSendMatch, parseSendId, SendSequencer } from "./send-idempotenc
 import type { SessionRegistry } from "./sessions.ts";
 import { drainSteeredMessages, queueSteeredMessage } from "./steer-queue.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
-import { botPersona, buildSystemPrompt, composioSystemPrompt } from "./system-prompt.ts";
+import { botPersona, buildSystemPrompt, composioSystemPrompt, userProfileSystemPrompt } from "./system-prompt.ts";
 
 import { ToolResults } from "./tool-results.ts";
 import { workspaceDir } from "./workspace.ts";
@@ -630,8 +630,10 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       .join(" ");
     const composioNote = flags.hasComposio ? composioSystemPrompt(bot.connectorTools) : "";
     const emailNote = flags.hasEmail && emailHost.available() ? emailHost.prompt(bot) : "";
+    const userProfileNote = userProfileSystemPrompt({ person: cfg.profile?.name, aboutMe: cfg.profile?.aboutMe });
     const skillPart = routeSkillsPromptPart(bot, flags.taskPrompt ?? "");
     const parts = [
+      ...(userProfileNote ? [{ id: "user-profile", label: "About the user", text: userProfileNote }] : []),
       { id: "crm-engine", label: "ORIN CRM & Pipeline", text: `\n\n${crmNote}` },
       ...(emailNote ? [{ id: "email", label: "Email", text: emailNote }] : []),
       ...(composioNote ? [{ id: "composio", label: "Connected Email", text: composioNote }] : []),
