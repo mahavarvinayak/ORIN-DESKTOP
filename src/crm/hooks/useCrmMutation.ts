@@ -58,12 +58,12 @@ export function useCrmMutation<TVariables, TData>(
     latest.current = options;
   });
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
       mounted.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
 
   const mutate = useCallback(
     async (variables: TVariables): Promise<CrmMutationOutcome<TData>> => {

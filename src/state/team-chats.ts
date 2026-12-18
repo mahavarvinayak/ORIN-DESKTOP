@@ -77,9 +77,11 @@ export function openOwnTeamChat(dispatch: (action: Action) => void, bot: BotLike
   if (bot.yourAccess === "view") return false;
   if (making.has(bot.id)) return true;
   making.add(bot.id);
-  void api<{ bot?: Bot; task?: { threadId?: string } }>(`/api/bots/${bot.id}/tasks`, { method: "POST", body: "{}" })
+  const teamId = team.teamId;
+  void api<{ bot?: Bot; task?: { threadId?: string } }>(`/api/bots/${encodeURIComponent(bot.id)}/tasks`, { method: "POST", body: "{}" })
     .then((response) => {
-      if (typeof response?.task?.threadId === "string") rememberOwnChat(team.teamId, response.task.threadId);
+      if (current?.teamId !== teamId) return;
+      if (typeof response?.task?.threadId === "string") rememberOwnChat(teamId, response.task.threadId);
       if (!response?.bot) return;
       dispatch({ type: "taskSwitched", bot: response.bot });
       dispatch({ type: "select", id: bot.id });

@@ -22,8 +22,10 @@ export function visibleMessages(bot: Pick<Bot, "messages" | "activeLeafId">): Me
   const byId = new Map(bot.messages.map((m) => [m.id, m]));
   if (!byId.has(leafId)) return bot.messages;
   const path: Message[] = [];
+  const visited = new Set<string>();
   let cur = byId.get(leafId);
-  while (cur) {
+  while (cur && !visited.has(cur.id)) {
+    visited.add(cur.id);
     path.push(cur);
     cur = cur.parentId ? byId.get(cur.parentId) : undefined;
   }

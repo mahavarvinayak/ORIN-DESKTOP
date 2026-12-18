@@ -11,11 +11,17 @@ function currentMinute(): number {
 
 /** One timer for every reader, set for the start of the next minute, and only while something reads it. */
 function schedule(): void {
+  if (listeners.size === 0) {
+    timer = null;
+    return;
+  }
+  const delay = Math.max(1, Math.min(MINUTE_MS, minute + MINUTE_MS - Date.now() + 1));
   timer = setTimeout(() => {
     minute = currentMinute();
-    for (const listener of listeners) listener();
-    schedule();
-  }, minute + MINUTE_MS - Date.now() + 1);
+    for (const listener of [...listeners]) listener();
+    if (listeners.size > 0) schedule();
+    else timer = null;
+  }, delay);
 }
 
 function subscribe(listener: () => void): () => void {

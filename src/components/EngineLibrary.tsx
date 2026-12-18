@@ -37,6 +37,8 @@ export interface EngineCardSummary { title: string; subtitle: string; ready: boo
 
 /** Children stay mounted so closing a card does not abandon an in-progress sign-in or a CLI path draft. */
 export function EngineCard({ instance, children, summary, bare = false }: { instance: InstanceInfo; children: ReactNode; summary?: EngineCardSummary; bare?: boolean }) {
+  const updatedTo = useUpdatedOnce(instance);
+  const cli = useCliUpdate(instance);
   if (bare) return <div data-engine-card={instance.instanceId} className="min-w-0">{children}</div>;
   const ready = summary?.ready ?? engineReady(instance);
   const email = instance.snapshot.authenticated === true ? instance.snapshot.account?.email : undefined;
@@ -46,8 +48,6 @@ export function EngineCard({ instance, children, summary, bare = false }: { inst
     : providerName(instance));
   // Some CLIs return their executable name rather than a version.
   const version = instance.snapshot.version?.match(/\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?/)?.[0];
-  const updatedTo = useUpdatedOnce(instance);
-  const cli = useCliUpdate(instance);
   const cliStatus = ready && cli ? cliUpdateStatus(cli.row) : null;
   const cliOffered = cli?.row.state === "available";
   return (

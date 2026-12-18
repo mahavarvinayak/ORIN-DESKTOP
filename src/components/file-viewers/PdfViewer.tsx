@@ -377,15 +377,15 @@ function PdfPage({ pdf, number, scale, size, onSize, near, matches, current }: {
     target.height = Math.floor(viewport.height * ratio);
     const context = target.getContext("2d");
     if (!context) return;
+    let cancelled = false;
     let render: RenderTask | null = page.render({ canvasContext: context, viewport, transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0] });
     render.promise.catch((error: unknown) => {
-      if (!(error instanceof Error && error.name === "RenderingCancelledException")) setBroken(true);
+      if (!cancelled && !(error instanceof Error && error.name === "RenderingCancelledException")) setBroken(true);
     }).finally(() => { render = null; });
     const host = textLayerHost.current;
     host.replaceChildren();
     host.style.setProperty("--scale-factor", String(scale));
     const layer = new TextLayer({ textContentSource: page.streamTextContent(), container: host, viewport });
-    let cancelled = false;
     void layer.render().then(() => { if (!cancelled) setTextLayer(layer); }).catch(() => undefined);
     return () => {
       cancelled = true;

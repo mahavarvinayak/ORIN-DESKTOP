@@ -93,6 +93,8 @@ function browserLink(url: string): string | null {
 export function ownerPageId(url: string): string | undefined {
   let link: URL;
   try { link = new URL(url); } catch { return undefined; }
+  if (link.protocol !== "http:" && link.protocol !== "https:") return undefined;
+  if (typeof window !== "undefined" && window.location?.origin && link.origin !== window.location.origin) return undefined;
   return link.search || link.hash ? undefined : /^\/api\/published-pages\/([a-z0-9]{20,63})\/$/.exec(link.pathname)?.[1];
 }
 

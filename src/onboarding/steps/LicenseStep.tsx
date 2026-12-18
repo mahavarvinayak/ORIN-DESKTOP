@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Eye, EyeOff, KeyRound } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { serverFetch } from "@/lib/relay-server";
@@ -79,13 +79,24 @@ export function LicenseStep({ licenseKey, onChange, onNext, onBack }: LicenseSte
   const [touched, setTouched] = useState(false);
   const [state, setState] = useState<ActivationState>("idle");
   const [result, setResult] = useState<ActivationResult | null>(null);
+  const runIdRef = useRef(0);
   const empty = licenseKey.trim().length === 0;
   const checking = state === "checking";
   const settled = state === "active" || state === "grace";
 
+  useEffect(() => {
+    runIdRef.current += 1;
+    setState("idle");
+    setResult(null);
+    return () => {
+      runIdRef.current += 1;
+    };
+  }, [licenseKey]);
+
   const activate = async () => {
     setTouched(true);
     if (empty || checking) return;
+    const runId = ++runIdRef.current;
     setState("checking");
     setResult(null);
     try {
@@ -95,9 +106,11 @@ export function LicenseStep({ licenseKey, onChange, onNext, onBack }: LicenseSte
         body: JSON.stringify({ key: licenseKey.trim() }),
       });
       const answer = parseActivation(await response.json().catch(() => null));
+      if (runIdRef.current !== runId) return;
       setResult(answer);
       setState(answer?.status ?? "error");
     } catch {
+      if (runIdRef.current !== runId) return;
       setResult(null);
       setState("error");
     }

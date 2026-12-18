@@ -42,14 +42,21 @@ export function useCrmRecord<K extends CrmObject>(
   }));
 
   useEffect(() => {
-    if (id === null || key === null) return;
+    if (id === null || key === null) {
+      setState((previous) => (
+        previous.record === null && previous.status === "ready" && previous.error === null && previous.loadedKey === null
+          ? previous
+          : { record: null, status: "ready", error: null, loadedKey: null }
+      ));
+      return;
+    }
     const controller = new AbortController();
     let active = true;
-    setState((previous) => ({
-      ...previous,
-      status: previous.loadedKey === null ? "loading" : "refreshing",
-      error: null,
-    }));
+    setState((previous) => (
+      previous.loadedKey === key
+        ? { ...previous, status: "refreshing", error: null }
+        : { record: null, status: "loading", error: null, loadedKey: null }
+    ));
     void (async () => {
       try {
         const record = await crmClient.get(object, id, { signal: controller.signal });

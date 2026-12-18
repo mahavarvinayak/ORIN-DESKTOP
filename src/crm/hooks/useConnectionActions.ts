@@ -54,12 +54,12 @@ export function useConnectionActions({
   const [state, setState] = useState<ActionState>(IDLE);
   const mounted = useRef(true);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
       mounted.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
 
   const run = useCallback(
     async (kind: ConnectionKind, action: ConnectionAction): Promise<ConnectResult | null> => {

@@ -72,12 +72,14 @@ export function BotSettingsDialog({ bot, overlay = false }: {
   });
   const history = useBotHistory(bot, section === "history" && !simpleView);
 
+  const qRef = useRef(q);
+  qRef.current = q;
+
   useEffect(() => {
-    if (collapsed) return;
-    if (q) { setQuery(""); return; }
+    if (collapsed || qRef.current) return;
     dialogRef.current?.querySelector(`[data-bot-settings-section="${section}"]`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [collapsed, section, q]);
+  }, [collapsed, section]);
 
   useEffect(() => {
     setQuery("");

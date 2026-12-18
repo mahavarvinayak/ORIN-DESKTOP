@@ -6,7 +6,7 @@ import type { MailOAuthStatusView } from "../types";
 
 /** The wait before each status poll: it grows, then stays at the last delay. */
 export const MAIL_OAUTH_POLL_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
-const MAIL_OAUTH_MAX_POLLS = 6;
+const MAIL_OAUTH_MAX_POLLS = 24;
 
 export type MailOAuthPhase = "idle" | "starting" | "waiting" | "connected" | "failed";
 
@@ -40,12 +40,12 @@ export function useMailOAuth({ onConnected }: UseMailOAuthOptions = {}): UseMail
   const [message, setMessage] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attempts = useRef(0);
-  const cancelled = useRef(false);
+  const runId = useRef(0);
   const connectedCallback = useRef(onConnected);
   connectedCallback.current = onConnected;
 
   const stop = useCallback(() => {
-    cancelled.current = true;
+    runId.current += 1;
     if (timer.current !== null) {
       clearTimeout(timer.current);
       timer.current = null;
@@ -54,15 +54,16 @@ export function useMailOAuth({ onConnected }: UseMailOAuthOptions = {}): UseMail
 
   useEffect(() => stop, [stop]);
 
-  const poll = useCallback(() => {
-    if (cancelled.current) return;
+  const poll = useCallback((myRun: number) => {
+    if (runId.current !== myRun) return;
     const index = Math.min(attempts.current, MAIL_OAUTH_POLL_DELAYS_MS.length - 1);
     timer.current = setTimeout(() => {
       timer.current = null;
+      if (runId.current !== myRun) return;
       void (async () => {
         try {
           const status = await crmClient.connections.mailOAuthStatus();
-          if (cancelled.current) return;
+          if (runId.current !== myRun) return;
           if (!status.ok) {
             setPhase("failed");
             setMessage(status.reason);
@@ -80,9 +81,9 @@ export function useMailOAuth({ onConnected }: UseMailOAuthOptions = {}): UseMail
             setMessage("Timed out waiting for the sign-in to finish. Try again.");
             return;
           }
-          poll();
+          poll(myRun);
         } catch (cause) {
-          if (cancelled.current) return;
+          if (runId.current !== myRun) return;
           setPhase("failed");
           setMessage(crmApiError(cause).message);
         }
@@ -92,14 +93,14 @@ export function useMailOAuth({ onConnected }: UseMailOAuthOptions = {}): UseMail
 
   const start = useCallback(async () => {
     stop();
-    cancelled.current = false;
+    const myRun = ++runId.current;
     attempts.current = 0;
     setPhase("starting");
     setMessage(null);
     setUrl(null);
     try {
       const started = await crmClient.connections.mailOAuthStart();
-      if (cancelled.current) return;
+      if (runId.current !== myRun) return;
       if (!started.ok) {
         setPhase("failed");
         setMessage(started.reason);
@@ -114,16 +115,15 @@ export function useMailOAuth({ onConnected }: UseMailOAuthOptions = {}): UseMail
       setUrl(link);
       setPhase("waiting");
       const opened = await openExternal(link);
-      if (!cancelled.current) {
-        setMessage(
-          opened
-            ? "Opened the sign-in page in your browser."
-            : "Open the sign-in link to finish connecting.",
-        );
-      }
-      poll();
+      if (runId.current !== myRun) return;
+      setMessage(
+        opened
+          ? "Opened the sign-in page in your browser."
+          : "Open the sign-in link to finish connecting.",
+      );
+      poll(myRun);
     } catch (cause) {
-      if (cancelled.current) return;
+      if (runId.current !== myRun) return;
       setPhase("failed");
       setMessage(crmApiError(cause).message);
     }

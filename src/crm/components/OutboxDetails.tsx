@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, useEffect } from "react";
 
 import { cn } from "@/lib/cn";
 
@@ -47,6 +47,11 @@ export function OutboxDetails({
 }: OutboxDetailsProps) {
   const [providerMsgId, setProviderMsgId] = useState("");
   const [failure, setFailure] = useState("");
+
+  useEffect(() => {
+    setProviderMsgId("");
+    setFailure("");
+  }, [record, reconcileOpen]);
 
   if (status === "loading") {
     return <p className="text-[12px] text-ink-tertiary">Loading outbox state…</p>;

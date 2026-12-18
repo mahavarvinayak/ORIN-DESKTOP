@@ -435,15 +435,19 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
   const [paused, setPaused] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [showLayerDetails, setShowLayerDetails] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [pollNonce, setPollNonce] = useState(0);
+  const startedRef = useRef(false);
+  const doneRef = useRef(false);
 
-  // Smoothly lerped pointer parallax state
+  // Smoothly lerped pointer parallax state (runs only while damping to target)
   const targetTilt = useRef({ x: 0, y: 0 });
   const currentTilt = useRef({ x: 0, y: 0 });
+  const rafRef = useRef(0);
+  const tickRef = useRef<() => void>(() => {});
   const [tilt, setTilt] = useState({ x: 0, y: 0 });
 
-  // Animation loop for buttery-smooth parallax damping
   useEffect(() => {
-    let raf = 0;
     const tick = () => {
       const dx = targetTilt.current.x - currentTilt.current.x;
       const dy = targetTilt.current.y - currentTilt.current.y;
@@ -451,45 +455,90 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
         currentTilt.current.x += dx * 0.1;
         currentTilt.current.y += dy * 0.1;
         setTilt({ x: currentTilt.current.x, y: currentTilt.current.y });
+        rafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        currentTilt.current.x = targetTilt.current.x;
+        currentTilt.current.y = targetTilt.current.y;
+        setTilt({ x: currentTilt.current.x, y: currentTilt.current.y });
+        rafRef.current = 0;
       }
-      raf = window.requestAnimationFrame(tick);
     };
-    raf = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(raf);
+    tickRef.current = tick;
+    return () => {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+    };
   }, []);
 
-  // Track elapsed time so progress bar feels responsive and smooth
+  const kickParallax = useCallback(() => {
+    if (!rafRef.current) {
+      rafRef.current = window.requestAnimationFrame(tickRef.current);
+    }
+  }, []);
+
+  // Track elapsed time until showcase floor and fallback threshold are reached
   useEffect(() => {
     const started = Date.now();
+    const stopAfter = Math.max(MIN_SHOWCASE_MS, 30_000) + 1_000;
     const timer = window.setInterval(() => {
-      setElapsedMs(Date.now() - started);
+      const next = Date.now() - started;
+      setElapsedMs(next);
+      if (next >= stopAfter) window.clearInterval(timer);
     }, 250);
     return () => window.clearInterval(timer);
   }, []);
 
-  // Poll real backend /api/layers status
+  // Poll real backend /api/layers status with overlap guard and failure surfacing
   useEffect(() => {
     let cancelled = false;
+    let inFlight = false;
+    let failCount = 0;
+    let id = 0;
+    const controller = new AbortController();
+    const recordFailure = (message: string, fatal = false) => {
+      if (cancelled) return;
+      failCount += 1;
+      if (fatal || failCount >= 3) setLoadError(message);
+      if (fatal || failCount >= 5) window.clearInterval(id);
+    };
     const poll = async () => {
+      if (cancelled || inFlight) return;
+      if (doneRef.current) {
+        window.clearInterval(id);
+        return;
+      }
+      inFlight = true;
       try {
-        const res = await serverFetch("/api/layers");
-        if (!res.ok) return;
+        const res = await serverFetch("/api/layers", { signal: controller.signal });
+        if (!res.ok) {
+          recordFailure(`Couldn't load installer status (HTTP ${res.status}).`, res.status >= 400 && res.status < 500);
+          return;
+        }
         const data = (await res.json()) as unknown;
         if (!cancelled && Array.isArray(data)) {
+          failCount = 0;
+          setLoadError(null);
           setLayers(data as LayerRow[]);
         }
-      } catch {
-        // Keep polling quietly if server is still warming up
+      } catch (cause) {
+        if (cancelled || (cause instanceof Error && cause.name === "AbortError")) return;
+        recordFailure("Couldn't reach the local ORIN service while installing tools.");
+      } finally {
+        inFlight = false;
       }
     };
-    void serverFetch("/api/layers/start", { method: "POST" }).catch(() => {});
+    if (!startedRef.current) {
+      startedRef.current = true;
+      void serverFetch("/api/layers/start", { method: "POST" }).catch(() => {});
+    }
     void poll();
-    const id = window.setInterval(() => void poll(), POLL_INTERVAL_MS);
+    id = window.setInterval(() => void poll(), POLL_INTERVAL_MS);
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearInterval(id);
     };
-  }, []);
+  }, [pollNonce]);
 
   // Auto-advance parallax showcase slides
   useEffect(() => {
@@ -505,12 +554,14 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
     const nx = ((event.clientX - rect.left) / rect.width - 0.5) * 2;
     const ny = ((event.clientY - rect.top) / rect.height - 0.5) * 2;
     targetTilt.current = { x: Math.max(-1, Math.min(1, nx)), y: Math.max(-1, Math.min(1, ny)) };
-  }, []);
+    kickParallax();
+  }, [kickParallax]);
 
   const handlePointerLeave = useCallback(() => {
     targetTilt.current = { x: 0, y: 0 };
+    kickParallax();
     setPaused(false);
-  }, []);
+  }, [kickParallax]);
 
   const displayLayers = layers.length > 0 ? layers : FALLBACK_LAYERS;
   const totalLayers = displayLayers.length;
@@ -532,7 +583,16 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
     [layers],
   );
 
+  const retrySetup = useCallback(() => {
+    setLoadError(null);
+    startedRef.current = false;
+    doneRef.current = false;
+    setPollNonce((n) => n + 1);
+  }, []);
+
   const retryFailed = useCallback(async () => {
+    setLoadError(null);
+    doneRef.current = false;
     for (const layer of failedLayers) {
       try {
         await serverFetch(`/api/layers/${encodeURIComponent(layer.id)}/provision`, { method: "POST" });
@@ -540,12 +600,14 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
         // Continue retrying remaining layers
       }
     }
+    setPollNonce((n) => n + 1);
   }, [failedLayers]);
 
   const progressPct = totalLayers > 0 ? Math.round((readyCount / totalLayers) * 100) : 0;
   const installComplete = layers.length > 0 && readyCount >= totalLayers && elapsedMs >= MIN_SHOWCASE_MS;
   const settledWithErrors =
     layers.length > 0 && installingLayers.length === 0 && failedLayers.length > 0 && readyCount + failedLayers.length >= totalLayers;
+  doneRef.current = installComplete || settledWithErrors;
 
   useEffect(() => {
     if (settledWithErrors) setShowLayerDetails(true);
@@ -663,7 +725,7 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
                 <span className="flex size-5 items-center justify-center rounded-full bg-emerald-400/20 text-emerald-300">
                   <Check className="size-3.5" />
                 </span>
-              ) : settledWithErrors ? (
+              ) : settledWithErrors || loadError !== null ? (
                 <AlertCircle className="size-4 text-rose-400" aria-hidden="true" />
               ) : (
                 <Loader2 className="size-4 animate-spin text-amber-300" aria-hidden="true" />
@@ -671,9 +733,11 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
               <span className="font-medium text-white">
                 {installComplete
                   ? `All ${totalLayers} tools installed and ready`
-                  : settledWithErrors
-                    ? `${readyCount}/${totalLayers} ready (${failedLayers.length} need retry)`
-                    : `Installing ${activeLayerName}…`}
+                  : loadError !== null
+                    ? loadError
+                    : settledWithErrors
+                      ? `${readyCount}/${totalLayers} ready (${failedLayers.length} need retry)`
+                      : `Installing ${activeLayerName}…`}
               </span>
               <span className="font-mono text-[12px] text-slate-400">
                 ({readyCount}/{totalLayers} · {progressPct}%)
@@ -690,6 +754,16 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
                 {showLayerDetails ? "Hide details" : "View details"}
               </button>
 
+              {loadError !== null ? (
+                <button
+                  type="button"
+                  onClick={retrySetup}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/35 bg-amber-300/10 px-3 py-1.5 text-[12px] font-medium text-amber-200 transition hover:bg-amber-300/20"
+                >
+                  Retry
+                </button>
+              ) : null}
+
               {failedLayers.length > 0 ? (
                 <button
                   type="button"
@@ -697,6 +771,16 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
                   className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/35 bg-amber-300/10 px-3 py-1.5 text-[12px] font-medium text-amber-200 transition hover:bg-amber-300/20"
                 >
                   Retry {failedLayers.length} failed
+                </button>
+              ) : null}
+
+              {!installComplete && (settledWithErrors || loadError !== null || (elapsedMs >= 30_000 && layers.length === 0)) ? (
+                <button
+                  type="button"
+                  onClick={onComplete}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.04] px-3 py-1.5 text-[12px] font-medium text-slate-200 transition hover:border-white/30 hover:text-white"
+                >
+                  Continue anyway
                 </button>
               ) : null}
 
@@ -718,7 +802,7 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
             <div
               className={cn(
                 "h-full rounded-full transition-[width,background-color] duration-500 ease-out",
-                installComplete ? "bg-emerald-400" : settledWithErrors ? "bg-rose-400" : "bg-amber-300",
+                installComplete ? "bg-emerald-400" : settledWithErrors || loadError !== null ? "bg-rose-400" : "bg-amber-300",
               )}
               style={{ width: `${Math.max(4, progressPct)}%` }}
             />

@@ -1025,8 +1025,9 @@ export function QuickComposer({
   const [botIds, setBotIds] = useState(seed.botIds.length ? seed.botIds : bots[0] ? [bots[0].id] : []);
   const [resultsThreadId, setResultsThreadId] = useState<string | null>(() => seed.resultsThreadId ?? resultsOfPlace(store.state(), botIds[0]) ?? null);
   const selectBots = (ids: string[]) => {
-    if (ids[0] !== botIds[0]) setResultsThreadId(resultsOfPlace(store.state(), ids[0]) ?? null);
-    setBotIds(ids);
+    const clean = ids.filter(Boolean);
+    if (clean[0] !== botIds[0]) setResultsThreadId(resultsOfPlace(store.state(), clean[0]) ?? null);
+    setBotIds(clean);
   };
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
@@ -1099,7 +1100,7 @@ export function QuickComposer({
     }
   };
 
-  const valid = Boolean(name.trim() && botIds.length && (kind === "call" || description.trim()));
+  const valid = Boolean(name.trim() && botIds.some(Boolean) && (kind === "call" || description.trim()));
   return (
     <div ref={dialogRef} role="dialog" aria-label={t("routines.quick.label")} style={dialogPosition ?? undefined} className={cn("fixed z-50 max-h-[calc(100vh-24px)] w-[min(430px,calc(100vw-24px))] overflow-y-auto rounded-2xl border border-hairline/60 bg-panel shadow-2xl", !dialogPosition && "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2")}>
       <div className="flex items-center justify-between bg-raised/70 px-4 py-2.5">
@@ -1107,7 +1108,7 @@ export function QuickComposer({
         <button onClick={onClose} className="rounded-full p-1.5 text-ink-secondary hover:bg-inset hover:text-ink" aria-label={t("common.close")}><X size={16} /></button>
       </div>
       <div className="space-y-3 p-4">
-        <input autoFocus value={name} onChange={(event) => setName(event.target.value)} aria-label={t("routines.editor.titleLabel")} placeholder={t("routines.event.addTitle")} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return; if (event.key === "Enter" && valid) void save(); }} className="w-full border-b border-hairline/60 bg-transparent pb-2 text-[18px] font-medium text-ink outline-none placeholder:text-ink-tertiary focus:border-accent" />
+        <input autoFocus value={name} onChange={(event) => setName(event.target.value)} aria-label={t("routines.editor.titleLabel")} placeholder={t("routines.event.addTitle")} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return; if (event.key === "Enter" && valid && !working) void save(); }} className="w-full border-b border-hairline/60 bg-transparent pb-2 text-[18px] font-medium text-ink outline-none placeholder:text-ink-tertiary focus:border-accent" />
         {!routinesOnly && !seed.limitReset && (
           <div className="flex items-center gap-1 border-b border-hairline/35 pb-2">
             <button type="button" onClick={() => { setKind("routine"); setBotIds((ids) => ids.slice(0, 1)); }} className={cn("rounded-lg px-3 py-1.5 text-[12px] font-medium", kind === "routine" ? "bg-accent/15 text-accent" : "text-ink-secondary hover:bg-raised hover:text-ink")}>{t("routines.kind.routine")}</button>
@@ -1126,7 +1127,7 @@ export function QuickComposer({
               <div className="mt-0.5 text-[11px] text-ink-secondary">{t("routines.quick.comeBack")}</div>
             </button>
           ) : kind === "routine" ? (
-            <Select value={botIds[0] ?? ""} onChange={(event) => selectBots([event.target.value])} className="flex-1">
+            <Select value={botIds[0] ?? ""} onChange={(event) => selectBots(event.target.value ? [event.target.value] : [])} className="flex-1">
               <option value="">{t("routines.event.assignBot")}</option>
               {bots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
             </Select>
@@ -1260,14 +1261,23 @@ export function EventDetails({
   };
 
   const deleteEvent = async () => {
+    if (working) return;
     if (!window.confirm(t("routines.event.deleteConfirm", { title }))) return;
-    if (call) {
-      await api(`/api/calendar-calls/${call.id}`, { method: "DELETE" });
-      onCallChanged(call.id);
-    } else if (routine) {
-      dispatch({ type: "deleteRoutine", routineId: routine.id });
+    setWorking(true);
+    setError("");
+    try {
+      if (call) {
+        await api(`/api/calendar-calls/${call.id}`, { method: "DELETE" });
+        onCallChanged(call.id);
+      } else if (routine) {
+        dispatch({ type: "deleteRoutine", routineId: routine.id });
+      }
+      onClose();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setWorking(false);
     }
-    onClose();
   };
 
   const routineId = routine?.id ?? run?.routineId;

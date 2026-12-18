@@ -266,6 +266,7 @@ export function CodeBlock({ code, lang, initialWrap = false, open = false, savea
     // Held in state too, so a colouring the cache later lets go of stays drawn.
     const ready = highlightCache.get(key);
     if (ready) return setHtml(ready);
+    setHtml(null);
     let alive = true;
     highlightFence(code, lang || "text")
       .then((out) => {
@@ -274,6 +275,7 @@ export function CodeBlock({ code, lang, initialWrap = false, open = false, savea
         setHtml(out);
       })
       .catch(() => {
+        if (alive) setHtml(null);
       });
     return () => {
       alive = false;
