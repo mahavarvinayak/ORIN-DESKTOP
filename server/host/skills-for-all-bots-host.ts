@@ -282,6 +282,9 @@ export function createSkillsForAllBotsHost(deps: SkillsForAllBotsHostDeps) {
   function undo(botId: string, threadId: string, message: Message, request: SkillRequestCardData):
     | { claimed: true; state: "undone" }
     | { claimed: true; state: "invalid"; error: string; status: number; stale?: true } {
+    if (message.card?.answered !== "allow" || message.card?.undone) {
+      return { claimed: true, state: "invalid", error: "This change can't be undone here.", status: 409 };
+    }
     const record = readRecord(request.requestId);
     if (!record) return { claimed: true, state: "invalid", error: "This change can't be undone here.", status: 409 };
     const current = sharedCopy(record.scope, record.name);

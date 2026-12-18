@@ -181,7 +181,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps): RouteHandler {
     m = path.match(/^\/api\/threads\/([\w-]+)\/messages$/);
     if (m && method === "GET") {
       const threadId = m[1];
-      if (!store.botByThread(threadId) && !store.groupByThread(threadId)) {
+      if (!visible.thread(threadId) || (!store.botByThread(threadId) && !store.groupByThread(threadId))) {
         return json(res, 404, { error: "no such conversation" });
       }
       const limit = pageSize(url.searchParams.get("limit"));
@@ -205,23 +205,27 @@ export function createThreadRoutes(deps: ThreadRouteDeps): RouteHandler {
     m = path.match(/^\/api\/threads\/([\w-]+)\/messages\/([\w-]+)\/image$/);
     if (m && method === "GET") {
       // messagesFor caches a ThreadState for any id it is handed, so unknown ids 404 first.
-      if (!store.botByThread(m[1]) && !store.groupByThread(m[1])) {
+      if (!visible.thread(m[1]) || (!store.botByThread(m[1]) && !store.groupByThread(m[1]))) {
         return json(res, 404, { error: "no such conversation" });
       }
       const message = store.messagesFor(m[1]).find((msg) => msg.id === m![2]);
       if (!message?.png) return json(res, 404, { error: "no image on that message" });
       const bytes = Buffer.from(message.png, "base64");
+      const rawMime = (message.mime ?? "image/png").toLowerCase().split(";")[0]!.trim();
+      const safeInline = rawMime === "image/png" || rawMime === "image/jpeg" || rawMime === "image/webp" || rawMime === "image/gif";
       res.writeHead(200, {
-        "content-type": message.mime ?? "image/png",
+        "content-type": safeInline ? rawMime : "application/octet-stream",
         "content-length": String(bytes.byteLength),
         "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+        ...(safeInline ? {} : { "content-disposition": "attachment" }),
       });
       return res.end(bytes);
     }
 
     m = path.match(/^\/api\/threads\/([\w-]+)\/messages\/([\w-]+)\/tool$/);
     if (m && method === "GET") {
-      if (!store.botByThread(m[1]) && !store.groupByThread(m[1])) return json(res, 404, userError("serverError.chat.missingConversation"));
+      if (!visible.thread(m[1]) || (!store.botByThread(m[1]) && !store.groupByThread(m[1]))) return json(res, 404, userError("serverError.chat.missingConversation"));
       const message = readMessage(m[1], m[2]);
       if (message?.tool?.output === undefined) return json(res, 404, { error: "no tool output on that message" });
       return json(res, 200, { output: message.tool.output });
@@ -608,6 +612,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps): RouteHandler {
     m = path.match(/^\/api\/threads\/([\w-]+)\/export$/);
     if (m && method === "GET") {
       const threadId = m[1];
+      if (!visible.thread(threadId)) return json(res, 404, { error: "no such conversation" });
       const bot = store.botByThread(threadId);
       const group = bot ? undefined : store.groupByThread(threadId);
       if (!bot && !group) return json(res, 404, { error: "no such conversation" });
@@ -625,6 +630,8 @@ export function createThreadRoutes(deps: ThreadRouteDeps): RouteHandler {
         res.writeHead(200, {
           "content-type": "application/json",
           "content-disposition": `attachment; filename="${filename}.json"`,
+          "cache-control": "private, no-store",
+          "x-content-type-options": "nosniff",
         });
         return res.end(JSON.stringify({ name: title, threadId, messages: slim }, null, 2));
       }
@@ -645,6 +652,8 @@ export function createThreadRoutes(deps: ThreadRouteDeps): RouteHandler {
       res.writeHead(200, {
         "content-type": "text/markdown; charset=utf-8",
         "content-disposition": `attachment; filename="${filename}.md"`,
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
       });
       return res.end(lines.join("\n"));
     }

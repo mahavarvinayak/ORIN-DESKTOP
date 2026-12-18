@@ -5,7 +5,6 @@ import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 
-import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { browserBundlePaths } from "./browser-bundle-release.ts";
 import { browserProcessesRunning, browserProcessTree, browserProfileProcessTrees, releaseBrowserProfile, stopBrowserProcesses } from "./browser-processes.ts";
@@ -560,12 +559,23 @@ export function browserEngineEncryptionKey(dataDir = DATA_DIR): string {
   try {
     const existing = readFileSync(file, "utf8").trim();
     if (/^[0-9a-f]{64}$/u.test(existing)) return existing;
-  } catch {
+    throw new Error(`Invalid browser engine encryption key in ${file}`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw error;
   }
   const key = randomBytes(32).toString("hex");
   mkdirSync(dataDir, { recursive: true });
-  writeFileAtomic(file, `${key}\n`, { mode: 0o600 });
-  return key;
+  try {
+    writeFileSync(file, `${key}\n`, { mode: 0o600, flag: "wx" });
+    return key;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "EEXIST") {
+      const existing = readFileSync(file, "utf8").trim();
+      if (/^[0-9a-f]{64}$/u.test(existing)) return existing;
+      throw new Error(`Invalid browser engine encryption key in ${file}`);
+    }
+    throw error;
+  }
 }
 
 export function browserEngineStatus(options: BrowserLookupOptions = {}): BrowserEngineStatus {

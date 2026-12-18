@@ -18,7 +18,7 @@ class ImportLimitError extends Error {}
 /** The whole import ran out of requests, downloads or bytes, rather than one file or folder being too big. */
 class ImportBudgetError extends ImportLimitError {}
 
-type ImportFetch = typeof fetch & { apiRequestsLeft: () => number };
+type ImportFetch = typeof fetch & { apiRequestsLeft: () => number; hasToken?: () => Promise<boolean> };
 class GitHubApiError extends Error {}
 
 export interface SkillImportSignIn {
@@ -147,7 +147,10 @@ function boundedImportFetch(
     }
     return new Response(Buffer.concat(chunks), { status: response.status, headers: response.headers });
   };
-  return Object.assign(bounded, { apiRequestsLeft: () => IMPORT_LIMITS.apiRequests - apiRequests });
+  return Object.assign(bounded, {
+    apiRequestsLeft: () => IMPORT_LIMITS.apiRequests - apiRequests,
+    hasToken: async () => Boolean((await credentialOnce().catch(() => ({ token: null }))).token),
+  });
 }
 
 export interface FetchedSkill {
@@ -347,6 +350,23 @@ async function fetchBytes(url: string, fetcher: typeof fetch): Promise<Buffer> {
   return Buffer.from(await response.arrayBuffer());
 }
 
+async function fetchRepoFile(snapshot: Snapshot, repoPath: string, fetcher: typeof fetch): Promise<Buffer> {
+  const encoded = encodePath(repoPath);
+  const rawUrl = `https://${RAW_HOST}/${snapshot.owner}/${snapshot.repo}/${snapshot.commit}/${encoded}`;
+  try {
+    return await fetchBytes(rawUrl, fetcher);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    const hasToken = (fetcher as Partial<ImportFetch>).hasToken;
+    if ((message.includes("(404)") || message.includes("(403)")) && hasToken && await hasToken()) {
+      const apiUrl = `${API}/repos/${snapshot.owner}/${snapshot.repo}/contents/${encoded}?ref=${encodeURIComponent(snapshot.commit)}`;
+      const response = await apiGet(apiUrl, fetcher, "application/vnd.github.raw");
+      return Buffer.from(await response.arrayBuffer());
+    }
+    throw error;
+  }
+}
+
 export const MAX_SKILLS_PER_IMPORT = 100;
 const MAX_FOLDERS_WALKED = 24;
 const MAX_CHILDREN_PER_FOLDER = 100;
@@ -361,7 +381,7 @@ async function skillNameFrom(snapshot: Snapshot, entries: ContentEntry[], fetche
   const skillMd = entries.find((entry) => entry.type === "file" && entry.name === "SKILL.md");
   if (!skillMd) return undefined;
   try {
-    const text = (await fetchBytes(`https://${RAW_HOST}/${snapshot.owner}/${snapshot.repo}/${snapshot.commit}/${encodePath(skillMd.path)}`, fetcher)).toString("utf8");
+    const text = (await fetchRepoFile(snapshot, skillMd.path, fetcher)).toString("utf8");
     return readSkillFrontmatter(text)?.fields.name;
   } catch (error) {
     if (passThrough(error)) throw error;
@@ -458,8 +478,8 @@ async function fetchSkillFolder(target: Target, snapshot: Snapshot, dir: string,
   const files: FetchedSkill["files"] = [];
   for (let i = 0; i < take.length; i += PARALLEL_DOWNLOADS) {
     const batch = await Promise.all(take.slice(i, i + PARALLEL_DOWNLOADS).map(async (entry) => {
-      const location = encodePath(dir ? `${dir}/${entry.path}` : entry.path);
-      const content = await fetchBytes(`https://${RAW_HOST}/${snapshot.owner}/${snapshot.repo}/${snapshot.commit}/${location}`, fetcher);
+      const repoPath = dir ? `${dir}/${entry.path}` : entry.path;
+      const content = await fetchRepoFile(snapshot, repoPath, fetcher);
       // Security: every file is the one the commit's tree names, so the recorded commit is what came in.
       if (gitBlobSha(content) !== entry.sha) throw new Error(`${entry.path} does not match commit ${snapshot.commit.slice(0, 7)} — try the import again`);
       return { path: entry.path, content, executable: Boolean(entry.executable) };

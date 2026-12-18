@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, rmSync, statSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { DATA_DIR } from "../config.ts";
 import { createLayerHealthChecker, type HealthRunner } from "./health.ts";
@@ -17,7 +17,8 @@ import { createSkillPackStore, installedLayerSkills, installSkillPack } from "./
 import { installUvLayer } from "./install-uv.ts";
 import { createFetchDownloader, spawnRunner } from "./installer.ts";
 import { createLayerLifecycle, type LayerLifecycle, type UninstallResult } from "./lifecycle.ts";
-import { resolveMapsScraperPin } from "./pins.ts";
+import { CORE_PYTHON, LINKEDIN_MCP, resolveMapsScraperPin } from "./pins.ts";
+import { isPathSafeLayerId } from "./validator.ts";
 import { discoverLayers, type LoadedLayer } from "./loader.ts";
 import { createProcessExecutor, createProvisioner, splitCommandLine } from "./provisioner.ts";
 import { createLayerRegistry, type LayerRegistry } from "./registry.ts";
@@ -285,6 +286,7 @@ function createHostLifecycle(
   registry: LayerRegistry,
   store: LayerStateStore,
   dataDir: string,
+  onSkillsChanged?: () => void,
 ): LayerHostLifecycle {
   let running: Promise<void> | null = null;
   let stopped = false;
@@ -334,6 +336,7 @@ function createHostLifecycle(
           engines: { ...(state.installed?.engines ?? {}), [id]: at },
         },
       }));
+      onSkillsChanged?.();
       markEnd([id], null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -447,9 +450,13 @@ function createHostLifecycle(
     const enabledIds = new Set(enabledLayers.map((l) => l.manifest.id));
     const hasPrebuiltMaps = resolveMapsScraperPin() !== null;
 
+    const needsCore = CORE_IDS.some((id) => enabledIds.has(id));
+    const needsLinkedinMcp = enabledIds.has("linkedin-mcp-server") || enabledIds.has("linkedin-mcp");
+    const needsUv = enabledIds.has("uv") || needsCore || needsLinkedinMcp || enabledIds.has("theharvester");
+
     // Kick off uv and Go immediately without blocking independent binary engines or skill packs.
     const uvReady = (async (): Promise<boolean> => {
-      if (stopped) return false;
+      if (stopped || !needsUv) return false;
       markStart(["uv"]);
       try {
         const res = await installUvLayer({ downloader, store, dataDir });
@@ -533,7 +540,7 @@ function createHostLifecycle(
         }
       })(),
       (async () => {
-        if (stopped) return;
+        if (stopped || !needsCore) return;
         const ok = await uvReady;
         if (!ok) {
           markEnd(CORE_IDS, "Requires Python Runtime");
@@ -551,7 +558,7 @@ function createHostLifecycle(
         }
       })(),
       (async () => {
-        if (stopped) return;
+        if (stopped || !needsLinkedinMcp) return;
         const ok = await uvReady;
         if (!ok) {
           markEnd(["linkedin-mcp-server"], "Requires Python Runtime");
@@ -614,21 +621,65 @@ function createHostLifecycle(
     store.setEnabled(id, enabled);
     if (enabled) registry.enable(id);
     else registry.disable(id);
+    onSkillsChanged?.();
     return true;
   };
 
-  const uninstallLayer = async (id: string): Promise<UninstallResult> => {
-    const state = store.read(id);
-    const wasInstalled = state?.installed !== undefined;
-    const runtimeDir = join(dataDir, "layer-runtime", id);
+  const removeContainedDir = (candidate: string): void => {
+    const root = resolve(dataDir);
+    const target = resolve(candidate);
+    const rel = relative(root, target);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return;
     try {
-      rmSync(runtimeDir, { recursive: true, force: true });
+      rmSync(target, { recursive: true, force: true });
     } catch {
       // Fail-soft: the state below still records that this layer is no longer live.
+    }
+  };
+
+  const uninstallLayer = async (id: string): Promise<UninstallResult> => {
+    const entry = isPathSafeLayerId(id) ? registry.get(id) : undefined;
+    if (!entry || installingIds.has(id)) {
+      return { id, uninstalled: false, preserved: true };
+    }
+    const state = store.read(id);
+    const isCoreChild = (CORE_IDS as readonly string[]).includes(id);
+    const isLinkedin = id === "linkedin-mcp-server" || id === "linkedin-mcp";
+    const otherCoreActive = isCoreChild && CORE_IDS.some(
+      (cid) => cid !== id && (store.isEnabled(cid) || store.read(cid)?.installed !== undefined),
+    );
+    const wasInstalled =
+      state?.installed !== undefined ||
+      (isCoreChild && store.read("core")?.installed !== undefined) ||
+      (isLinkedin && store.read("linkedin-mcp")?.installed !== undefined);
+
+    removeContainedDir(join(dataDir, "layer-runtime", id));
+    if (id === "uv" || id === "obscura" || id === "agent-browser" || id === "google-maps-scraper" || id === "check-if-email-exists") {
+      removeContainedDir(join(dataDir, "engines", id));
+    } else if (id === "go") {
+      removeContainedDir(join(dataDir, "runtimes", "go"));
+      removeContainedDir(join(dataDir, "runtimes", "go-cache"));
+      removeContainedDir(join(dataDir, "runtimes", "gopath"));
+    } else if (id === "theharvester") {
+      removeContainedDir(join(dataDir, "venvs", "harvester"));
+    } else if (isLinkedin) {
+      removeContainedDir(join(dataDir, "venvs", LINKEDIN_MCP.venv));
+      if (store.read("linkedin-mcp")) {
+        store.update("linkedin-mcp", { installed: undefined, lastHealth: undefined, enabled: false });
+      }
+    } else if (entry.layer.manifest.kind === "skill-pack") {
+      removeContainedDir(join(dataDir, "skills", id));
+    }
+    if ((isCoreChild && !otherCoreActive) || id === "core") {
+      removeContainedDir(join(dataDir, "venvs", CORE_PYTHON.venv));
+      if (store.read("core")) {
+        store.update("core", { installed: undefined, lastHealth: undefined, enabled: false });
+      }
     }
     store.update(id, { installed: undefined, lastHealth: undefined, enabled: false });
     layerErrors.delete(id);
     registry.disable(id);
+    onSkillsChanged?.();
     return { id, uninstalled: wasInstalled, preserved: true };
   };
 
@@ -645,6 +696,24 @@ function createHostLifecycle(
   };
 }
 
+/** Deduplicate layer skills by (layerId, lowercased name), preserving primary entries (and their BM25 metadata). */
+export function mergeLayerSkills(
+  primary: readonly LayerSkillEntry[],
+  secondary: readonly LayerSkillEntry[],
+): LayerSkillEntry[] {
+  const seen = new Set<string>();
+  const out: LayerSkillEntry[] = [];
+  for (const list of [primary, secondary]) {
+    for (const entry of list) {
+      const key = `${entry.layerId}\0${entry.name.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
 let layersHost: LayersHost | null = null;
 
 /** The process-wide layer host, built on first use. */
@@ -658,16 +727,37 @@ export function getLayers(): LayersHost {
   const provisioner = createProvisioner({ executor: createProcessExecutor(), store });
   const health = createLayerHealthChecker({ runner: healthRunner, store });
   const base = createLayerLifecycle({ store, provisioner, health });
-  const skills = (): LayerSkillEntry[] => [
-    ...selectLayerSkills(
-      registry.list().map((entry) => entry.layer),
-      { enabled: (layer) => store.isEnabled(layer.manifest.id) },
-    ),
-    ...installedLayerSkills(skillPacks, { enabled: (layerId) => store.isEnabled(layerId) }),
-  ];
+  let skillsVersion = 0;
+  let cachedSkillsKey: string | null = null;
+  let cachedSkills: LayerSkillEntry[] = [];
+  const safeMtime = (dir: string): number => {
+    try { return statSync(dir).mtimeMs; } catch { return 0; }
+  };
+  const skills = (): LayerSkillEntry[] => {
+    const entries = registry.list();
+    const enabledKey = entries
+      .filter((entry) => store.isEnabled(entry.layer.manifest.id))
+      .map((entry) => entry.layer.manifest.id)
+      .sort()
+      .join(",");
+    const key = `${skillsVersion}|${enabledKey}|${safeMtime(join(DATA_DIR, "skills"))}|${safeMtime(join(DATA_DIR, "layer-state"))}`;
+    if (key === cachedSkillsKey) return cachedSkills;
+    cachedSkills = mergeLayerSkills(
+      selectLayerSkills(
+        entries.map((entry) => entry.layer),
+        { enabled: (layer) => store.isEnabled(layer.manifest.id) },
+      ),
+      installedLayerSkills(skillPacks, { enabled: (layerId) => store.isEnabled(layerId) }),
+    );
+    cachedSkillsKey = key;
+    return cachedSkills;
+  };
   layersHost = {
     registry,
-    lifecycle: createHostLifecycle(base, registry, store, DATA_DIR),
+    lifecycle: createHostLifecycle(base, registry, store, DATA_DIR, () => {
+      skillsVersion += 1;
+      cachedSkillsKey = null;
+    }),
     skills,
     layerSkills: skills,
   };

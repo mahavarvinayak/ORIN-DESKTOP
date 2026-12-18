@@ -246,12 +246,12 @@ function moveToUnreferencedArchive(root: string, directory: string, name: string
   renameSync(directory, join(root, "archive", "unreferenced", `${name}.${randomUUID()}`));
 }
 
-type SkillLibraryIndexRead =
+export type SkillLibraryIndexRead =
   | { index: Record<string, SkillLibraryEntry> }
   | { error: string };
 
 /** A missing index is an empty library; an unreadable one is not, and writers must refuse rather than replace it. */
-function readSkillLibraryIndexState(root: string, recovering = false): SkillLibraryIndexRead {
+export function readSkillLibraryIndexState(root: string, recovering = false): SkillLibraryIndexRead {
   if (!recovering && skillRenameRecoveryPending(root)) return { error: "skill rename recovery is unresolved" };
   try {
     const parsed: unknown = JSON.parse(readFileSync(libraryIndexPath(root), "utf8"));

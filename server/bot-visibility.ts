@@ -316,12 +316,16 @@ export class VisibleSet {
   /** A conversation that is someone else's, there or deleted: what a request or a row naming it is refused for. */
   hides(threadId: string): boolean {
     if (this.everything) return false;
-    return this.ownerOf(threadId) !== undefined ? !this.thread(threadId) : !this.audienceShows(threadId);
+    const owner = this.ownerOf(threadId);
+    if (owner !== undefined) return !this.thread(threadId);
+    if (this.viewer.kind !== "all") return true;
+    return !this.audienceShows(threadId);
   }
 
   private audienceShows(threadId: string): boolean {
-    const audience = this.audiences?.of(threadId);
-    if (audience === undefined) return true;
+    if (this.audiences === null) return true;
+    const audience = this.audiences.of(threadId);
+    if (audience === undefined) return this.ownerOf(threadId) !== undefined;
     const person = this.audiences!.person;
     return audienceIncludes(audience, { admin: this.viewer.kind === "all", person, seesRoom: (groupId) => this.group(groupId) })
       || (person !== null && this.audiences!.readers?.(threadId)?.includes(person) === true);

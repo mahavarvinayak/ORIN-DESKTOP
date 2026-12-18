@@ -24,7 +24,7 @@ export const LICENSE_ACTIVATE_PATH = "/api/license/activate";
 export const ENGINE_PROVISIONING_REFUSAL = "engine provisioning requires a license";
 /** The connector reads every 30 seconds; a licence it read this recently came from ORIN and is renewed by it. */
 const CONNECTED_MS = 10 * 60_000;
-const LAYER_PROVISIONING_PATH = /^\/api\/layers\/[^/]+\/(?:install|provision)$/;
+const LAYER_PROVISIONING_PATH = /^\/api\/layers\/(?:start$|[^/]+\/(?:install|provision|skills\/install)(?:\/|$))/;
 
 /** Installing layers provisions runtimes and engines, so it needs a licence in force: active, or inside the one grace
  * period. Limited mode still boots the app; it just installs nothing. */

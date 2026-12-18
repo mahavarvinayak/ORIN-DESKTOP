@@ -11,6 +11,7 @@ import type { Json } from "../drivers/agents-client.ts";
 import { failure, harnessMcpRequest, MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, parseHarnessMcpKind, type RpcId } from "../harness-mcp-request.ts";
 import { subscribeHeartbeat } from "../sse-fanout.ts";
 import { parseToolLimit, TOOL_LIMIT_HEADER } from "../tool-count-limit.ts";
+import { isSameOrigin } from "../request-auth.ts";
 import { PASS, type RouteContext, type RouteHandler } from "./pass.ts";
 
 import { AGENTS_ENV_HEADER, OWN_MCP_HTTP_PATH, TOOL_SHARE_HEADER } from "./own-mcp-http-path.ts";
@@ -41,10 +42,11 @@ function streams(headers: IncomingHttpHeaders, frames: Frame[]): boolean {
   return /\btext\/event-stream\b/.test(headers.accept ?? "") && frames.some((frame) => isRequest(frame) && frame!.method === "tools/call");
 }
 
-export function createOwnMcpHttpRoutes(options: { keepaliveMs?: number; maxPending?: number; maxOutputBytes?: number } = {}): RouteHandler {
+export function createOwnMcpHttpRoutes(options: { keepaliveMs?: number; maxPending?: number; maxOutputBytes?: number; validateToken?: (token: string, kind: string) => boolean } = {}): RouteHandler {
   const keepaliveMs = options.keepaliveMs ?? KEEPALIVE_MS;
   const maxPending = options.maxPending ?? MAX_PENDING;
   const maxOutputBytes = options.maxOutputBytes ?? MAX_OUTPUT_BYTES;
+  const validateToken = options.validateToken;
   /** Requests in flight per server and capability: a bot's turn, as one stdio proxy serves. */
   const pending = new Map<string, number>();
 
@@ -59,8 +61,18 @@ export function createOwnMcpHttpRoutes(options: { keepaliveMs?: number; maxPendi
       res.end();
       return;
     }
+    const remote = req.socket.remoteAddress ?? "";
+    if (remote && remote !== "127.0.0.1" && remote !== "::1" && remote !== "::ffff:127.0.0.1") {
+      return json(res, 403, { error: "loopback only" });
+    }
+    if (req.headers.origin && !isSameOrigin(req)) {
+      return json(res, 403, { error: "forbidden origin" });
+    }
+    if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
+      return json(res, 415, { error: "content-type must be application/json" });
+    }
     const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
-    if (!token) return json(res, 401, { error: "unauthorized" });
+    if (!token || (validateToken && !validateToken(token, kind))) return json(res, 401, { error: "unauthorized" });
     const body = await readBody(req, MAX_INPUT_BYTES);
     const harness = `http://127.0.0.1:${req.socket.localPort}/`;
     const answer: (frame: Json) => Promise<unknown> = kind === "agents"

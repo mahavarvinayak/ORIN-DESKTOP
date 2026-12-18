@@ -674,13 +674,16 @@ export function createInstanceRoutes(deps: InstanceRouteDeps): RouteHandler {
 
     // POST {cli, driver} → spawn `<cli> --version` with the PATH a turn would use.
     if (method === "POST" && path === "/api/cli-test") {
+      if (hostedModels || !ownerOrAdmin(auth) || fromPairedDevice(req, auth)) {
+        return json(res, 403, { error: "Only the local owner can test a CLI binary." });
+      }
       // JSON-only: this executes a local binary, so a hostile page must not send it as a simple cross-origin request.
       if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
         return json(res, 415, { error: "content-type must be application/json" });
       }
       const body = await readBody(req, 4096);
       const cli = typeof body?.cli === "string" ? body.cli.trim() : "";
-      if (!cli || /[\n\r]/.test(cli)) return json(res, 400, { error: "cli must be a non-empty path" });
+      if (!cli || /[\x00-\x1f]/.test(cli)) return json(res, 400, { error: "cli must be a non-empty path" });
       const driver = typeof body?.driver === "string" ? BUILT_IN_DRIVERS.find((d) => d.driverKind === body.driver) : undefined;
       // testCliBinary uses a credential-redacted environment, so wrapper arguments cannot read inherited secrets.
       const probe = await testCliBinary(cli, driver);

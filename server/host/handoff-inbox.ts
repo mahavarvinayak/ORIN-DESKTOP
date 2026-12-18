@@ -125,11 +125,11 @@ export async function placeInInbox(place: InboxPlace, source: string, fileName: 
     await fsp.chmod(partial, place.shared ? 0o644 : 0o600);
     await fsp.rename(partial, target);
     // A folder swapped for a link while the copy ran took the file with it: where it really is decides.
-    landed = await fsp.realpath(target);
+    landed = canonical(target);
     if (!samePath(landed, target) || !(await fsp.lstat(target)).isFile()) throw new Error("the inbox folder was replaced while the file was copied");
     return target;
   } catch (error) {
-    if (landed !== undefined) await fsp.rm(landed, { force: true }).catch(() => undefined);
+    if (landed !== undefined && samePath(landed, target)) await fsp.rm(landed, { force: true }).catch(() => undefined);
     throw error;
   } finally {
     await fsp.rm(partial, { force: true }).catch(() => undefined);
@@ -196,7 +196,7 @@ export async function openInboxFile(requested: string, inbox: InboxRead, maxByte
       if (!opened.isFile()) throw new Error("not a file");
       if (opened.size > maxBytes) throw Object.assign(new Error(`${basename(candidate)} exceeds ${maxBytes} bytes`), { status: 413 });
       const after = await fsp.stat(candidate);
-      if (!samePath(await fsp.realpath(candidate), candidate) || after.dev !== opened.dev || after.ino !== opened.ino) throw new Error("the inbox changed while the file was opened");
+      if (!samePath(canonical(candidate), candidate) || after.dev !== opened.dev || after.ino !== opened.ino) throw new Error("the inbox changed while the file was opened");
       return { handle, bytes: opened.size, name: basename(candidate), path: candidate };
     } catch (error) {
       await handle?.close().catch(() => undefined);

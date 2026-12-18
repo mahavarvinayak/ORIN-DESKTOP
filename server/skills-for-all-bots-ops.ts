@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 
 import { installLibrarySkill, readLibrarySkillFile, readSkillLibraryIndex, retireLibrarySkill, updateLibrarySkill } from "./skill-library.ts";
 import { librarySkillFiles, ownSkillFiles } from "./skill-side-files.ts";
-import { installSkill, listSkills, readManifest, readSkillFile, removeSkill, setSharedSkillMark, setSharedSkills, setSkillEnabled } from "./skills.ts";
+import { installSkill, listSkills, readManifest, readManifestState, readSkillFile, removeSkill, setSharedSkillMark, setSharedSkills, setSkillEnabled } from "./skills.ts";
 import {
   allBotsRoot, allBotsScopeOfBot, allBotsStore, botsInAllBotsScope, ensureAllBotsStore, entryKey, forgetAllBotsStore, sharedMarkCurrent,
   wireSkillsForAllBots, type AllBotsBot,
@@ -70,11 +70,13 @@ export function wireAllBotsSkills(next: Parameters<typeof wireSkillsForAllBots>[
 
 export function syncInScope(botId: string, scope: string): string[] {
   const store = allBotsStore(scope);
-  if (!store.id || syncing.has(botId)) return [];
+  if (!store.id || store.error || syncing.has(botId)) return [];
   syncing.add(botId);
   const failed: string[] = [];
   try {
-    const manifest = readManifest(botId);
+    const manifestRead = readManifestState(botId);
+    if (!manifestRead.ok) return [];
+    const manifest = manifestRead.manifest;
     for (const [name, entry] of Object.entries(manifest)) {
       const mark = entry.allBots;
       if (!mark || mark.store !== store.id) continue;

@@ -336,7 +336,12 @@ export function readBotActivity(input: {
   const { dataDir, eventsDir, botId, threadIds, limit } = input;
 
   const runs = threadIds.flatMap((threadId) => readToolRuns(eventsDir, threadId));
-  const decisions = foldDecisions(readDecisions(dataDir, DECISION_SCAN).filter((row) => row.botId === botId));
+  const allowedThreads = new Set(threadIds);
+  const decisions = foldDecisions(
+    readDecisions(dataDir, DECISION_SCAN).filter(
+      (row) => row.botId === botId && typeof row.threadId === "string" && allowedThreads.has(row.threadId),
+    ),
+  );
 
   const matched = new Set<ActivityRow>();
   const rows: ActivityRow[] = [...runs];

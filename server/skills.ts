@@ -199,6 +199,17 @@ function manifestFromFile(path: string): SkillManifest | null {
   }
 }
 
+export function readManifestState(botId: string): { ok: true; manifest: SkillManifest } | { ok: false; error: string } {
+  const securePath = manifestPath(botId);
+  if (existsSync(securePath)) {
+    const parsed = manifestFromFile(securePath);
+    return parsed
+      ? { ok: true, manifest: parsed }
+      : { ok: false, error: "the skills manifest could not be read or is invalid" };
+  }
+  return { ok: true, manifest: readManifest(botId) };
+}
+
 export function readManifest(botId: string): SkillManifest {
   const securePath = manifestPath(botId);
   // Corrupt protected state fails closed; never fall back to the agent-writable legacy manifest.
@@ -379,7 +390,9 @@ export function syncSkillLinks(
     removeNativeLinksForUnsafeSkillsRoot(botId, root, linkRoot, threadId, previouslyManaged, options.beforeRemove);
     return;
   }
-  const manifest = readManifest(botId);
+  const manifestRead = readManifestState(botId);
+  if (!manifestRead.ok) return;
+  const manifest = manifestRead.manifest;
   const enabled = Object.entries(manifest).filter(
     ([name, entry]) => entry.enabled && skillContentMatches(botId, name, entry),
   );
@@ -493,7 +506,8 @@ let sharedSkills: { list(botId: string): void; current(botId: string, mark: Shar
 /** skills-for-all-bots.ts brings a bot's copies of the person's all-bots skills up to date as its skills are listed. */
 export function setSharedSkills(hooks: typeof sharedSkills): void { sharedSkills = hooks; }
 export function setSharedSkillMark(botId: string, name: string, mark: SharedSkillMark | undefined): void {
-  const manifest = readManifest(botId), entry = manifest[name]; if (!entry) return; if (mark) entry.allBots = mark; else delete entry.allBots; writeManifest(botId, manifest);
+  const manifestRead = readManifestState(botId); if (!manifestRead.ok) return;
+  const manifest = manifestRead.manifest, entry = manifest[name]; if (!entry) return; if (mark) entry.allBots = mark; else delete entry.allBots; writeManifest(botId, manifest);
 }
 
 export function listSkills(botId: string): SkillListing[] {
@@ -567,7 +581,9 @@ export function skillPackageStamps(botId: string): Array<{ name: string; enabled
 
 export function setSkillEnabled(botId: string, name: string, enabled: boolean): SkillListing | { error: string } {
   if (!isSkillName(name)) return { error: "invalid skill name" };
-  const manifest = readManifest(botId);
+  const manifestRead = readManifestState(botId);
+  if (!manifestRead.ok) return { error: manifestRead.error };
+  const manifest = manifestRead.manifest;
   const entry = manifest[name];
   if (!entry) return { error: `no imported skill named "${name}"` };
   if (enabled && !skillContentMatches(botId, name, entry)) {
@@ -633,7 +649,9 @@ function removeReviewedRevisionsNamed(botId: string, name: string): void {
 
 export function removeSkill(botId: string, name: string): { removed: true } | { error: string } {
   if (!isSkillName(name)) return { error: "invalid skill name" };
-  const manifest = readManifest(botId);
+  const manifestRead = readManifestState(botId);
+  if (!manifestRead.ok) return { error: manifestRead.error };
+  const manifest = manifestRead.manifest;
   const entry = manifest[name];
   if (!entry) return { error: `no imported skill named "${name}"` };
   const root = skillsDir(botId);
@@ -701,6 +719,20 @@ const stagedStoreSchema = z.object({ writes: z.record(z.string(), stagedSkillWri
 
 function stagedPath(botId: string): string {
   return join(skillStateDir(botId), "staged.json");
+}
+
+function readStagedState(botId: string): { ok: true; store: StagedStore } | { ok: false; error: string } {
+  const securePath = stagedPath(botId);
+  if (existsSync(securePath)) {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(securePath, "utf8"));
+      const result = stagedStoreSchema.safeParse(parsed);
+      if (result.success) return { ok: true, store: result.data };
+    } catch {
+    }
+    return { ok: false, error: "the staged skills store could not be read or is invalid" };
+  }
+  return { ok: true, store: readStaged(botId) };
 }
 
 function readStaged(botId: string): StagedStore {
@@ -834,7 +866,9 @@ function installPreparedSkill(
   options: { enabled: boolean; appliedStageId?: string; package?: SkillPackageStamp; github?: GitHubSkillOrigin },
 ): SkillListing | { error: string } {
   const name = prepared.parsed.name;
-  const manifest = readManifest(botId);
+  const manifestRead = readManifestState(botId);
+  if (!manifestRead.ok) return { error: manifestRead.error };
+  const manifest = manifestRead.manifest;
   const skillMd = prepared.files[0]!.content;
   const sha256 = createHash("sha256").update(skillMd).digest("hex");
   const referencesSha256 = skillReferencesSha256(prepared.files);
@@ -909,7 +943,9 @@ function updatePreparedSkill(
   options: { appliedStageId: string; baseSha256: string; baseAppliedStageId: string },
 ): SkillListing | { error: string } {
   const name = prepared.parsed.name;
-  const manifest = readManifest(botId);
+  const manifestRead = readManifestState(botId);
+  if (!manifestRead.ok) return { error: manifestRead.error };
+  const manifest = manifestRead.manifest;
   const existing = manifest[name];
   const skillMd = prepared.files[0]!.content;
   const sha256 = createHash("sha256").update(skillMd).digest("hex");
@@ -938,7 +974,9 @@ function updatePreparedSkill(
     const dirs = { state: skillStateDir(botId), ensureSkillsRoot: () => ensureSkillsRoot(botId) };
     const storageRevision = publishReviewedRevision(dirs, options.appliedStageId, prepared.files, sha256, referencesSha256);
     // Re-read just before the swap: keeps unrelated manifest changes and the user's latest enabled choice.
-    const latestManifest = readManifest(botId);
+    const latestRead = readManifestState(botId);
+    if (!latestRead.ok) return { error: latestRead.error };
+    const latestManifest = latestRead.manifest;
     const latest = latestManifest[name];
     if (
       !latest ||
@@ -1024,7 +1062,9 @@ export function stageSkillWrite(
   if (input.action === "update" && parsed.name !== targetName) {
     return { error: `updated SKILL.md name must remain "${targetName}"` };
   }
-  const manifest = readManifest(botId);
+  const manifestRead = readManifestState(botId);
+  if (!manifestRead.ok) return { error: manifestRead.error };
+  const manifest = manifestRead.manifest;
   const existing = manifest[parsed.name];
   if (input.action === "create" && existing) {
     return { error: `a skill named "${parsed.name}" already exists: change it with action "patch" (or "update") and skill_name "${parsed.name}", or choose a different name for a separate skill` };
@@ -1055,7 +1095,9 @@ export function stageSkillWrite(
     prepared = preparedLearnedSkill([prepared.files[0]!, ...merged.values()]);
     if ("error" in prepared) return prepared;
   }
-  const store = readStaged(botId);
+  const stagedRead = readStagedState(botId);
+  if (!stagedRead.ok) return { error: stagedRead.error };
+  const store = stagedRead.store;
   for (const [id, staged] of Object.entries(store.writes)) {
     if (manifest[staged.name]?.appliedStageId === id) delete store.writes[id];
   }
@@ -1112,9 +1154,13 @@ export function rejectStagedSkillWrite(
   botId: string,
   id: string,
 ): { rejected: true } | { applied: true } | { error: string } {
-  const store = readStaged(botId);
+  const stagedRead = readStagedState(botId);
+  if (!stagedRead.ok) return { error: stagedRead.error };
+  const store = stagedRead.store;
   const staged = store.writes[id];
-  const alreadyApplied = Object.values(readManifest(botId)).some((entry) => entry.appliedStageId === id);
+  const manifestRead = readManifestState(botId);
+  if (!manifestRead.ok) return { error: manifestRead.error };
+  const alreadyApplied = Object.values(manifestRead.manifest).some((entry) => entry.appliedStageId === id);
   if (!staged && !alreadyApplied) return { error: "no such staged skill" };
   if (staged?.action === "update" && !alreadyApplied) {
     const revision = createHash("sha256").update(id).digest("hex");
@@ -1144,10 +1190,14 @@ export function applyStagedSkillWrite(
 ): SkillListing | { error: string } {
   const referencesExpected = (actual: string | undefined) =>
     options.expectedReferencesSha256 === undefined || (options.expectedReferencesSha256 ?? undefined) === actual;
-  const store = readStaged(botId);
+  const stagedRead = readStagedState(botId);
+  if (!stagedRead.ok) return { error: stagedRead.error };
+  const store = stagedRead.store;
   const staged = store.writes[id];
   if (!staged) {
-    const applied = Object.entries(readManifest(botId)).find(([, entry]) => entry.appliedStageId === id);
+    const manifestRead = readManifestState(botId);
+    if (!manifestRead.ok) return { error: manifestRead.error };
+    const applied = Object.entries(manifestRead.manifest).find(([, entry]) => entry.appliedStageId === id);
     if (!applied) return { error: "no such staged skill" };
     const [name, entry] = applied;
     if (
@@ -1323,7 +1373,9 @@ export function listMigratableSkills(botId: string): MigratableSkillCopy[] {
 
 export function removeManifestEntry(botId: string, name: string, expectSha256: string): { removed: true } | { error: string } {
   if (!isSkillName(name)) return { error: "invalid skill name" };
-  const manifest = readManifest(botId);
+  const manifestRead = readManifestState(botId);
+  if (!manifestRead.ok) return { error: manifestRead.error };
+  const manifest = manifestRead.manifest;
   const entry = manifest[name];
   if (!entry) return { removed: true };
   if (entry.sha256 !== expectSha256) {

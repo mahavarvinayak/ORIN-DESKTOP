@@ -24,7 +24,7 @@ export function routineFingerprint(routine: RoutineShape): string {
 const authorsFile = z.object({
   version: z.literal(1),
   routines: z.record(z.string().max(128), z.string().regex(/^[a-f0-9]{64}$/)),
-  writers: z.record(z.string().max(128), z.string().regex(/^p_[\w-]{22}$/)).optional(),
+  writers: z.record(z.string().max(128), z.union([z.string().regex(/^p_[\w-]{22}$/), z.literal(CLOUD_NOBODY_KEY), z.literal(CLOUD_OUTSIDE_KEY)])).optional(),
 }).strict();
 
 /** A missing or damaged file means none: it never grants anything by being absent. */

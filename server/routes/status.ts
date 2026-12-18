@@ -127,7 +127,7 @@ export function createStatusRoutes(deps: StatusRouteDeps): RouteHandler {
       const known =
         store.bots.some((b) => store.tasks(b.id).some((t) => t.threadId === threadId)) ||
         Boolean(store.groupByThread(threadId));
-      if (!known) return json(res, 404, { error: "no such thread" });
+      if (!shown(threadId) || !known) return json(res, 404, { error: "no such thread" });
       const rawLimit = url.searchParams.get("limit");
       const parsedLimit = rawLimit === null ? undefined : Number(rawLimit);
       if (parsedLimit !== undefined && (!Number.isInteger(parsedLimit) || parsedLimit <= 0)) {

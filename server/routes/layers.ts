@@ -185,9 +185,15 @@ export function createLayerRoutes(deps: LayerRoutesDeps): RouteHandler {
       return;
     }
 
-    const [, id, action, sub] = path.slice(BASE.length).split("/");
+    const segments = path.slice(BASE.length).split("/").filter(Boolean);
+    const [id, action, sub] = segments;
     if (!id || !isPathSafeLayerId(id)) {
       json(res, 400, { error: "invalid layer id" });
+      return;
+    }
+    const validArity = action === "skills" ? segments.length === 3 : segments.length === 2;
+    if (!validArity) {
+      json(res, 404, { error: "unknown layer action" });
       return;
     }
     if (method !== "POST") {

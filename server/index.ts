@@ -13,6 +13,7 @@ import { VisibleSet } from "./bot-visibility.ts";
 import { closeBrowserSession, setBrowserViewport } from "./browser-engine.ts";
 import { BrowserRuntime } from "./browser-runtime.ts";
 import { createCacheKeepWarm } from "./cache-keepwarm.ts";
+import { cliProbeEnvironment } from "./cli-probe.ts";
 import { CommandAllowlistStore } from "./command-allowlist.ts";
 import * as composio from "./composio.ts";
 import {
@@ -39,19 +40,22 @@ import { createApprovalModeSupport } from "./harness-capabilities.ts";
 import { EventBus } from "./harness/bus.ts";
 import { json, readBody } from "./harness/http.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
+import { createMcpConfig } from "./host/mcp-config.ts";
 import { messagePages } from "./host/message-pages.ts";
 import { createAutomaticThreadTitles } from "./host/thread-titles.ts";
 import { readIcpProfile } from "./icp-context.ts";
 import { getLayers } from "./layers/index.ts";
 import { publishListenUrl } from "./listen-url.ts";
 import { McpOAuthManager } from "./mcp-oauth.ts";
+import { listMcpServers } from "./mcp-registry.ts";
 import { createMemoryUpkeep } from "./memory-upkeep.ts";
 import { ensureOrinStarterAgents } from "./orin-starter-agents.ts";
 import { createOrinTurnEngine, DirectSendRefused } from "./orin-turn-engine.ts";
 import { PhoneSecretSubmissionRegistry } from "./phone-secret.ts";
 import { createPresetStore } from "./presets.ts";
 import { ProviderAuthSessions } from "./provider-auth-sessions.ts";
-import { resolveRequestAuth, type RequestAuth } from "./request-auth.ts";
+import { redactSecrets } from "./redact.ts";
+import { ownerOrAdmin, resolveRequestAuth, type RequestAuth } from "./request-auth.ts";
 import { createBotCreateRoutes } from "./routes/bots-create.ts";
 import { createBotLifecycleRoutes } from "./routes/bot-lifecycle.ts";
 import { createBotMemoryRoutes } from "./routes/bot-memory.ts";
@@ -78,7 +82,7 @@ import { createNotificationRoutes } from "./routes/notifications.ts";
 import { onboardingRoutes } from "./routes/onboarding.ts";
 import { createOrinDesktopCompatRoutes } from "./routes/orin-desktop-compat.ts";
 import { OWN_MCP_HTTP_PATH } from "./routes/own-mcp-http-path.ts";
-import { ownMcpHttpRoutes } from "./routes/own-mcp-http.ts";
+import { createOwnMcpHttpRoutes } from "./routes/own-mcp-http.ts";
 import { createSetupRequestRoutes } from "./routes/setup-request.ts";
 import { createStatusRoutes } from "./routes/status.ts";
 import { dispatchRoutes, type RouteHandler } from "./routes/table.ts";
@@ -131,7 +135,11 @@ const mcpOAuth = new McpOAuthManager({ file: join(DATA_DIR, "mcp-oauth.json") })
 const providerAuthSessions = new ProviderAuthSessions();
 const threadStarters = new ThreadStarters(DATA_DIR);
 const upgrades = createUpgrades();
-const sseClients = new Set<EventWriter>();
+interface SseClient {
+  writer: EventWriter;
+  isAdmin: boolean;
+}
+const sseClients = new Set<SseClient>();
 
 const STREAM_ID = randomUUID().slice(0, 12);
 const STREAM_HISTORY_LIMIT = 2_000;
@@ -140,6 +148,7 @@ interface BufferedFrame {
   id: string;
   kind: string;
   frame: string;
+  adminOnly: boolean;
 }
 let streamSeq = 0;
 const streamHistory: BufferedFrame[] = [];
@@ -155,20 +164,23 @@ function isEphemeralPayload(kind: string, payload: Record<string, unknown>): boo
   return false;
 }
 
-function broadcast(payload: Record<string, unknown>, _options?: { adminOnly?: boolean }): void {
-  const frame = JSON.stringify(payload);
+function broadcast(payload: Record<string, unknown>, options?: { adminOnly?: boolean }): void {
   const kind = typeof payload.kind === "string" ? payload.kind : "event";
+  const safePayload = kind === "screen" ? payload : (redactSecrets(payload) as Record<string, unknown>);
+  const frame = JSON.stringify(safePayload);
+  const adminOnly = options?.adminOnly === true;
   let id: string | undefined;
   if (!isEphemeralPayload(kind, payload)) {
     streamSeq += 1;
     id = `${STREAM_ID}:${streamSeq}`;
-    streamHistory.push({ seq: streamSeq, id, kind, frame });
+    streamHistory.push({ seq: streamSeq, id, kind, frame, adminOnly });
     if (streamHistory.length > STREAM_HISTORY_LIMIT) {
       streamHistory.splice(0, streamHistory.length - STREAM_HISTORY_LIMIT);
     }
   }
   for (const client of Array.from(sseClients)) {
-    if (!client.send(kind, frame, id)) sseClients.delete(client);
+    if (adminOnly && !client.isAdmin) continue;
+    if (!client.writer.send(kind, frame, id)) sseClients.delete(client);
   }
 }
 
@@ -261,7 +273,29 @@ const turnEngine = createOrinTurnEngine({
   browserRuntime: () => browserRuntime,
 });
 
-const routines: any = new Proxy({ start() {}, stop() {}, list: () => [], listForBot: () => [], forBot: () => [], get: () => undefined }, { get(t, p) { return p in t ? (t as Record<PropertyKey, unknown>)[p] : () => []; } });
+const routines: any = {
+  start() {},
+  stop() {},
+  list: () => [],
+  listRoutines: () => [],
+  listForBot: () => [],
+  forBot: () => [],
+  get: () => undefined,
+  isActiveThread: () => false,
+  activeBotRunForBot: () => null,
+  activeRunForBot: () => null,
+  cancelRun: async () => false,
+  finishGoalRun: () => undefined,
+  disableForGroup: () => {},
+  create: () => { throw new Error("Scheduled routines are not enabled in this version of ORIN."); },
+  update: () => undefined,
+  remove: () => false,
+  delete: () => false,
+  run: () => undefined,
+};
+const ownMcpHttpRoutes = createOwnMcpHttpRoutes({
+  validateToken: (token, kind) => turnEngine.hasActiveCapability(token, kind),
+});
 
 const wireTask = (task: TaskRecord, botModel: ModelSelection): WireTask => ({
   ...task,
@@ -350,7 +384,7 @@ function configStatus(): Record<string, unknown> {
     everyBotRules: cfg.everyBotRules ?? "",
     features: cfg.features ?? {},
     onboarding: cfg.onboarding ?? {},
-    mcpServers: cfg.mcpServers ?? {},
+    mcpServers: redactSecrets(cfg.mcpServers ?? {}) as Record<string, unknown>,
     license: licenseState(),
     hardwareId: resolvedHardwareId,
     edition: editionStatus(),
@@ -523,7 +557,7 @@ const ROUTES: RouteHandler[] = [
     configStatus,
     broadcast,
     testCliBinary: async (cli) => ({ candidates: findCliCandidates(cli) }),
-    cliProbeEnvironment: () => process.env,
+    cliProbeEnvironment,
     threadBusy: turnEngine.threadBusy,
     botForThread: turnEngine.botForThread,
     activeGroupTurnForBot: turnEngine.activeGroupTurnForBot,
@@ -578,25 +612,41 @@ const ROUTES: RouteHandler[] = [
     maybeResumeConnectors: () => false,
     releaseCardNode: () => {},
   }),
-  createMcpServerRoutes({
-    cfg: { mcpServers: cfg.mcpServers },
-    sessions,
-    mcpOAuth,
-    teamConnections: { personMcp: () => [], people: { connection: () => null } },
-    cloudHome: null,
-    fallbackPublicUrl: null,
-    savedCustomDomain: () => null,
-    config: {
-      add: async () => ({ ok: true, status: 200, body: {} }),
-      update: async () => ({ ok: true, status: 200, body: {} }),
-      remove: async () => ({ ok: true, status: 200, body: {} }),
-      enable: async () => ({ ok: true, status: 200, body: {} }),
-      disable: async () => ({ ok: true, status: 200, body: {} }),
-      test: async () => ({ ok: true, status: 200, body: {} }),
-    } as never,
-    bot: (id: string) => store.bot(id) ?? null,
-    mcpServerResponse: () => ({ servers: Object.keys(cfg.mcpServers ?? {}).map((name) => ({ name, enabled: true })) }),
-  } as never),
+  (() => {
+    const mcpServerResponse = () => ({ servers: listMcpServers(cfg.mcpServers) });
+    const teamConnections = { personMcp: () => [] as string[], people: { connection: () => null } };
+    const mcpConfig = createMcpConfig({
+      cfg,
+      sessions,
+      mcpOAuth,
+      teamConnections,
+      cloudHome: null,
+      fallbackPublicUrl: null,
+      mcpConfigBusy,
+      mcpServerResponse,
+      mcpPolicyRefusal: () => undefined,
+      persistMcpServers(next) {
+        saveConfig({ mcpServers: next as AppConfig["mcpServers"] });
+        reloadCfg();
+      },
+      savedCustomDomain: () => null,
+      changed() {
+        broadcast({ kind: "config", ...configStatus() });
+      },
+    });
+    return createMcpServerRoutes({
+      cfg,
+      sessions,
+      mcpOAuth,
+      teamConnections,
+      cloudHome: null,
+      fallbackPublicUrl: null,
+      savedCustomDomain: () => null,
+      config: mcpConfig,
+      bot: (id: string) => store.bot(id) ?? null,
+      mcpServerResponse,
+    });
+  })(),
   createBotCreateRoutes({
     store,
     cfg,
@@ -960,14 +1010,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         ? req.headers["last-event-id"][0]
         : req.headers["last-event-id"];
       const since = (url.searchParams.get("since") ?? headerSince ?? "").trim();
-      let activeWriter: EventWriter | null = null;
+      const isAdmin = ownerOrAdmin(auth);
+      let activeClient: SseClient | null = null;
       eventFeed(
         req,
         res,
         auth,
         (writer) => {
-          activeWriter = writer;
-          sseClients.add(writer);
+          activeClient = { writer, isAdmin };
+          sseClients.add(activeClient);
           const cursor = streamCursor();
           let replay: BufferedFrame[] | null = null;
           if (since.startsWith(`${STREAM_ID}:`)) {
@@ -980,22 +1031,25 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           const resumed = replay !== null;
           const hello = JSON.stringify({ kind: "hello", cursor, resumed, app: "orin", environmentId: ENVIRONMENT_ID });
           if (!writer.send("hello", hello)) {
-            sseClients.delete(writer);
+            sseClients.delete(activeClient);
+            activeClient = null;
             return;
           }
           if (replay) {
             for (const entry of replay) {
+              if (entry.adminOnly && !isAdmin) continue;
               if (!writer.send(entry.kind, entry.frame, entry.id)) {
-                sseClients.delete(writer);
+                sseClients.delete(activeClient);
+                activeClient = null;
                 return;
               }
             }
           }
         },
         () => {
-          if (activeWriter) {
-            sseClients.delete(activeWriter);
-            activeWriter = null;
+          if (activeClient) {
+            sseClients.delete(activeClient);
+            activeClient = null;
           }
         },
       );

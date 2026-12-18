@@ -719,7 +719,7 @@ export class RowRegistry {
     }
     if (!this.failing) this.log(`thread rows: a row write failed during the ${during} (${sqliteReason(error)}); bots.json and groups.json are unaffected, and the rows catch up at the next save`);
     this.failing = true;
-    if (during === "rebuild") this.stop("failed", sqliteReason(error));
+    if (during === "rebuild" || during === "flush") this.stop("failed", sqliteReason(error));
     else this.onSettled?.();
   }
 

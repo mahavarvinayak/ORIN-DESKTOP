@@ -46,8 +46,8 @@ import { gateServer } from "./mcp-gate-config.ts";
 import { ENGINES_INTERNAL_MCP_PATH, enginesRpc } from "./orin-engines-mcp.ts";
 import { listSkillCatalog, routeSkillsPromptPart, SKILLS_INTERNAL_MCP_PATH, skillsRpc } from "./orin-skills-mcp.ts";
 import { AGENTS_NODE_FLAG, SPAWNED_PROXIES } from "./proxy-paths.ts";
-import { redactSecretsInText } from "./redact.ts";
-import type { RequestAuth } from "./request-auth.ts";
+import { redactSecrets, redactSecretsInText } from "./redact.ts";
+import { ownerOrAdmin, type RequestAuth } from "./request-auth.ts";
 import { createInternalChiefTeamRoutes } from "./routes/internal-chief-team.ts";
 import { createInternalModelRoutes, modelMenu } from "./routes/internal-models.ts";
 import { dispatchRoutes, type RouteHandler } from "./routes/table.ts";
@@ -273,6 +273,12 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     const actual = Buffer.from(token);
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return null;
     return cap;
+  }
+
+  function hasActiveCapability(token: string, kind?: string): boolean {
+    const cap = authorizedInternalCapability(`Bearer ${token}`);
+    if (!cap) return false;
+    return kind === undefined || cap.kind === kind;
   }
 
   let followupsReady = false;
@@ -908,6 +914,9 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     if (auth.kind === "session" && !sessions.isLive(auth.session.id)) {
       return { ok: false as const, status: 401, error: "Session has ended." };
     }
+    if (!ownerOrAdmin(auth)) {
+      return { ok: false as const, status: 403, error: "Only the owner or an admin can answer this request." };
+    }
     const bot = store.botByThread(threadId);
     if (!bot) return { ok: false as const, status: 404, error: "Chat not found." };
     const outcome = await answerRequest(
@@ -992,7 +1001,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       if (!(event.type === "item.completed" && event.itemType === "assistant_image")) {
         const publicEvent =
           event.type === "request.opened"
-            ? { ...event, command: undefined, commandLine: undefined, reads: undefined }
+            ? (redactSecrets({ ...event, command: undefined, commandLine: undefined, reads: undefined }, 0, eventBotId) as RuntimeEvent)
             : publicReplyEvent(event, speaker?.botId, eventBotId);
         broadcast({ kind: "runtime", event: publicEvent });
       }
@@ -1408,6 +1417,14 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     }
 
     if (path.startsWith("/api/internal/connectors/")) {
+      if (cap.kind !== "connectors") {
+        json(res, 403, { error: "forbidden capability kind" });
+        return true;
+      }
+      if (cap.revoked) {
+        json(res, 401, { error: "Turn ended" });
+        return true;
+      }
       const sub = path.slice("/api/internal/connectors/".length);
       const cfg = deps.cfg();
       if (sub === "tools" && method === "GET") {
@@ -1480,12 +1497,26 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       },
     });
 
-    const internalHandlers: RouteHandler[] = [chiefRoutes, modelRoutes];
-    if (await dispatchRoutes(internalHandlers, { req, res, url, path, method, auth: { kind: "loopback", scopes: ["admin"] }, json, readBody })) {
-      return true;
+    if (cap.kind === "agents") {
+      if (cap.revoked) {
+        json(res, 401, { error: "Turn ended" });
+        return true;
+      }
+      const internalHandlers: RouteHandler[] = [chiefRoutes, modelRoutes];
+      if (await dispatchRoutes(internalHandlers, { req, res, url, path, method, auth: { kind: "loopback", scopes: [] }, json, readBody })) {
+        return true;
+      }
     }
 
     if (path === "/api/internal/agents" && method === "GET") {
+      if (cap.kind !== "agents") {
+        json(res, 403, { error: "forbidden capability kind" });
+        return true;
+      }
+      if (cap.revoked) {
+        json(res, 401, { error: "Turn ended" });
+        return true;
+      }
       const excludeSelf = url.searchParams.get("self")?.trim() || "";
       const peers = store.bots
         .filter((b) => !b.hidden && (!excludeSelf || b.id !== excludeSelf))
@@ -1504,7 +1535,21 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     }
 
     if (path === "/api/internal/coordinate-bots" && method === "POST") {
-      const body = await readBody(req);
+      if (cap.kind !== "agents") {
+        json(res, 403, { error: "forbidden capability kind" });
+        return true;
+      }
+      if (cap.revoked) {
+        json(res, 401, { error: "Turn ended" });
+        return true;
+      }
+      let body: any;
+      try {
+        body = await readBody(req);
+      } catch (err) {
+        sendRpcError(err);
+        return true;
+      }
       const taskText = typeof body?.message === "string"
         ? body.message.trim()
         : typeof body?.task === "string"
@@ -1512,10 +1557,23 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
           : typeof body?.brief === "string"
             ? body.brief.trim()
             : "";
+      if (taskText.length > 50_000) {
+        json(res, 400, { error: "Message exceeds maximum length (50,000 characters)." });
+        return true;
+      }
       const answersId = typeof body?.answers === "string" ? body.answers.trim() : "";
       if (answersId) {
         if (!taskText) {
           json(res, 400, { error: "Enter a reply message to answer this question." });
+          return true;
+        }
+        const waiting = coordinator.status(answersId);
+        const ownsWaiting = waiting && (
+          waiting.assignment.requester.botId === senderBot.id ||
+          waiting.assignment.requester.threadId === cap.threadId
+        );
+        if (!ownsWaiting) {
+          json(res, 404, { error: `Assignment not waiting for an answer: ${answersId}` });
           return true;
         }
         const ok = coordinator.answerNode(answersId, taskText, { kind: "bot", botId: senderBot.id });
@@ -1540,20 +1598,38 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
         json(res, 400, { error: "Specify at least one teammate in botIds." });
         return true;
       }
+      if (uniqueIds.length > 20) {
+        json(res, 400, { error: "At most 20 teammates can be assigned at once." });
+        return true;
+      }
       if (!taskText) {
         json(res, 400, { error: "Specify a message for the teammate." });
         return true;
       }
       const targets: BotRecord[] = [];
       for (const ref of uniqueIds) {
-        const found = store.bot(ref) ?? store.bots.find((b) => b.name.toLowerCase() === ref.toLowerCase());
-        if (!found) {
+        const found = store.bot(ref) ?? store.bots.find((b) => !b.hidden && b.name.toLowerCase() === ref.toLowerCase());
+        if (!found || found.hidden) {
           json(res, 404, { error: `Unknown teammate: ${ref}` });
+          return true;
+        }
+        if (found.id === senderBot.id) {
+          json(res, 400, { error: "Cannot assign a task to yourself." });
           return true;
         }
         targets.push(found);
       }
       const threadOpt = typeof body?.thread === "string" ? body.thread.trim() : "";
+      const explicitThreadId = typeof body?.threadId === "string" && body.threadId.trim() ? body.threadId.trim() : "";
+      if (threadOpt !== "new" && threadOpt !== "standing") {
+        for (const target of targets) {
+          const wanted = threadOpt || explicitThreadId;
+          if (wanted && wanted !== target.threadId && !store.taskByThread(target.id, wanted)) {
+            json(res, 404, { error: `Unknown thread for teammate ${target.name}: ${wanted}` });
+            return true;
+          }
+        }
+      }
       const consult = body?.consult === true;
       const reply = body?.reply === "none" ? "none" : "resume";
       const rework = body?.rework === true;
@@ -1568,7 +1644,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       const receipts: Array<{ id: string; botId: string; name: string; threadId: string; status: string; duplicate: boolean }> = [];
       try {
         for (const target of targets) {
-          let targetThreadId = typeof body?.threadId === "string" && body.threadId.trim() ? body.threadId.trim() : target.threadId;
+          let targetThreadId = explicitThreadId || target.threadId;
           let threadMode: "standing" | "new" | undefined;
           if (threadOpt === "new") {
             const created = store.createTask(target.id, title ?? (taskText.slice(0, 60) || "Task"), false);
@@ -1626,10 +1702,24 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     }
 
     if (path === "/api/internal/assignment-status" && method === "GET") {
+      if (cap.kind !== "agents") {
+        json(res, 403, { error: "forbidden capability kind" });
+        return true;
+      }
+      if (cap.revoked) {
+        json(res, 401, { error: "Turn ended" });
+        return true;
+      }
       const id = url.searchParams.get("id");
       if (id) {
         const found = coordinator.status(id);
-        if (!found) {
+        const visible = found && (
+          found.assignment.requester.botId === senderBot.id ||
+          found.assignment.requester.threadId === cap.threadId ||
+          found.assignment.assignee.botId === senderBot.id ||
+          found.assignment.assignee.destination.threadId === cap.threadId
+        );
+        if (!visible) {
           json(res, 404, { error: "not found" });
         } else {
           json(res, 200, found);
@@ -1641,6 +1731,14 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     }
 
     if (path === "/api/internal/hook" && method === "POST") {
+      if (cap.kind !== "agents") {
+        json(res, 403, { error: "forbidden capability kind" });
+        return true;
+      }
+      if (cap.revoked) {
+        json(res, 401, { error: "Turn ended" });
+        return true;
+      }
       json(res, 200, { ok: true });
       return true;
     }
@@ -1666,6 +1764,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     groupIsWorking,
     groupTurnsForBot,
     cancelGroupTurnOperations,
+    hasActiveCapability,
     revokeInternalCapabilitiesForThread,
     closeOpenApprovals,
     interruptDirectThread,
