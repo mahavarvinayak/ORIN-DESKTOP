@@ -241,6 +241,26 @@ export function mailOAuthToolkit(address: string): MailOAuthToolkit {
   return MAIL_OAUTH_DOMAINS.find(([, pattern]) => pattern.test(domain))?.[0] ?? "gmail";
 }
 
+/** Resolves the Composio mail toolkit recorded on a mail connection row, falling back to the address domain. */
+export function mailOAuthToolkitFor(row: ConnectionRow | null): MailOAuthToolkit {
+  if (row !== null) {
+    const meta = metaObject(row.meta);
+    const oauth = meta.oauth;
+    if (oauth !== null && typeof oauth === "object" && !Array.isArray(oauth)) {
+      const toolkit = (oauth as Record<string, unknown>).toolkit;
+      if (toolkit === "gmail" || toolkit === "outlook") return toolkit;
+    }
+  }
+  return mailOAuthToolkit(row?.account ?? "");
+}
+
+/** Chooses the active email send provider from the persisted CRM mail connection row. */
+export function resolveEmailSendProvider(row: ConnectionRow | null): "smtp" | "composio" {
+  return row !== null && row.provider === "composio" && row.status === "connected"
+    ? "composio"
+    : "smtp";
+}
+
 function mailOAuthFailure(reason: string): MailOAuthFailure {
   return { ok: false, needs: "oauth", reason };
 }

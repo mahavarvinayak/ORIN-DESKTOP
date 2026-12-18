@@ -30,6 +30,7 @@ export interface SchedulerDeps {
   readonly caps: CapsGate;
   /** Rows to consider in one pass. */
   readonly limit?: number;
+  readonly beforeTick?: (now: Date) => void;
 }
 
 export interface TickSummary {
@@ -88,17 +89,24 @@ function hasSender(senders: Senders, provider: string): boolean {
   return isSendProvider(provider) && senders[provider] !== undefined;
 }
 
-function readUsage(db: DatabaseSync, now: Date, timezone: string): CapsUsage {
+export function readUsage(db: DatabaseSync, now: Date, timezone: string): CapsUsage {
   const day = localDay(now, timezone);
+  const nowMs = now.getTime();
   const rows = db
-    .prepare("SELECT sent_at FROM messages WHERE sent_at IS NOT NULL ORDER BY sent_at DESC")
+    .prepare("SELECT sent_at FROM messages WHERE direction = 'OUT' AND sent_at IS NOT NULL ORDER BY sent_at DESC")
     .all();
   let sentToday = 0;
   let lastSentAt: string | null = null;
+  let maxMs = -Infinity;
   for (const row of rows) {
     const at = String(row.sent_at);
-    if (lastSentAt === null) lastSentAt = at;
-    if (localDay(new Date(at), timezone) === day) sentToday += 1;
+    const ms = Date.parse(at);
+    if (!Number.isFinite(ms) || ms > nowMs) continue;
+    if (ms > maxMs) {
+      maxMs = ms;
+      lastSentAt = new Date(ms).toISOString();
+    }
+    if (localDay(new Date(ms), timezone) === day) sentToday += 1;
   }
   return { sentToday, lastSentAt };
 }
@@ -153,6 +161,11 @@ export class CrmScheduler {
   }
 
   async tick(now: Date): Promise<TickSummary> {
+    try {
+      this.#deps.beforeTick?.(now);
+    } catch {
+      // Continue processing already-queued outbox items if pre-tick hook fails.
+    }
     const recovered = this.#recoverLeases(now);
     const candidates = this.#dueCandidates(now);
     const sendDeps: SendDeps = { ...this.#deps.send, now: () => now };
@@ -261,10 +274,26 @@ export class CrmScheduler {
   #dueCandidates(now: Date): Candidate[] {
     const rows = this.#deps.db
       .prepare(
-        `SELECT message_id, provider FROM outbox
-         WHERE state = 'QUEUED'
-           AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-         ORDER BY COALESCE(next_attempt_at, created_at) ASC, message_id ASC
+        `SELECT o.message_id, o.provider
+         FROM outbox o
+         JOIN messages m ON m.id = o.message_id
+         WHERE o.state = 'QUEUED'
+           AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= ?)
+           AND m.direction = 'OUT'
+           AND m.channel = 'EMAIL'
+           AND m.status = 'APPROVED'
+           AND (m.campaign_id IS NULL OR EXISTS (
+             SELECT 1 FROM campaigns c WHERE c.id = m.campaign_id AND c.status = 'ACTIVE'
+           ))
+           AND (m.opportunity_id IS NULL OR NOT EXISTS (
+             SELECT 1 FROM opportunities op
+              WHERE op.id = m.opportunity_id AND op.stage IN ('REPLIED', 'BOUNCED', 'ARCHIVED')
+           ))
+           AND (m.person_id IS NULL OR NOT EXISTS (
+             SELECT 1 FROM people p
+              WHERE p.id = m.person_id AND p.email_status IN ('INVALID_SYNTAX', 'DISPOSABLE', 'NO_MX_RECORD', 'UNDELIVERABLE')
+           ))
+         ORDER BY COALESCE(o.next_attempt_at, o.created_at) ASC, o.message_id ASC
          LIMIT ?`,
       )
       .all(now.toISOString(), this.#deps.limit ?? DEFAULT_LIMIT);

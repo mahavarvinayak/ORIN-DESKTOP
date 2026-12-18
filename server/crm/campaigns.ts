@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 
 import { localDay } from "./caps.ts";
+import { resolveEmailSendProvider } from "./connections.ts";
 import type { CrmRepositories } from "./repositories.ts";
 import type { CampaignRow, MessageRow, MessageStatus } from "./types.ts";
 
@@ -105,6 +106,38 @@ export function ensureCampaignSchema(db: DatabaseSync): void {
   if (migrated.has(db)) return;
   db.exec(CAMPAIGN_SCHEMA);
   migrated.add(db);
+}
+
+function hasTable(db: DatabaseSync, name: string): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+}
+
+function cancelQueuedForOpportunity(db: DatabaseSync, opportunityId: string): void {
+  if (!hasTable(db, "outbox")) return;
+  db.prepare(
+    `DELETE FROM outbox
+      WHERE state = 'QUEUED'
+        AND message_id IN (SELECT id FROM messages WHERE opportunity_id = ?)`,
+  ).run(opportunityId);
+}
+
+function cancelQueuedForCampaign(db: DatabaseSync, campaignId: string): void {
+  if (!hasTable(db, "outbox")) return;
+  db.prepare(
+    `DELETE FROM outbox
+      WHERE state = 'QUEUED'
+        AND message_id IN (SELECT id FROM messages WHERE campaign_id = ?)`,
+  ).run(campaignId);
+}
+
+/** Returns true when a message is currently awaiting advancement inside an active campaign enrollment. */
+export function hasActivePendingEnrollment(db: DatabaseSync, messageId: string): boolean {
+  if (!hasTable(db, "campaign_enrollments")) return false;
+  return (
+    db
+      .prepare("SELECT 1 FROM campaign_enrollments WHERE pending_message_id = ? AND status = 'ACTIVE' LIMIT 1")
+      .get(messageId) !== undefined
+  );
 }
 
 const APPROVED_FOR_SEND: ReadonlySet<MessageStatus> = new Set([
@@ -285,12 +318,14 @@ function lastSendMoment(db: DatabaseSync, campaignId: string): number | null {
          UNION ALL
          SELECT m.sent_at AS at
            FROM messages m
-          WHERE m.campaign_id = ? AND m.sent_at IS NOT NULL
+          WHERE m.campaign_id = ? AND m.direction = 'OUT' AND m.sent_at IS NOT NULL
        )`,
     )
     .get(campaignId, campaignId);
   const at = row === undefined ? null : row.at;
-  return typeof at === "string" ? Date.parse(at) : null;
+  if (typeof at !== "string") return null;
+  const parsed = Date.parse(at);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function sendsOnDay(
@@ -312,7 +347,9 @@ function sendsOnDay(
   for (const row of rows) {
     const at = row.at;
     if (typeof at !== "string") continue;
-    if (localDay(new Date(at), timezone) === dayKey) count += 1;
+    const ms = Date.parse(at);
+    if (!Number.isFinite(ms)) continue;
+    if (localDay(new Date(ms), timezone) === dayKey) count += 1;
   }
   return count;
 }
@@ -336,8 +373,8 @@ function nextSendAt(campaign: CampaignRow, deps: CampaignDeps, now: Date): strin
   return new Date(at).toISOString();
 }
 
-function providerFor(_message: MessageRow): string {
-  return "smtp";
+function providerFor(deps: CampaignStoreDeps): string {
+  return resolveEmailSendProvider(deps.repositories.connections.get("mail"));
 }
 
 function outboxHas(db: DatabaseSync, messageId: string): boolean {
@@ -346,7 +383,7 @@ function outboxHas(db: DatabaseSync, messageId: string): boolean {
 }
 
 function enqueueSend(
-  db: DatabaseSync,
+  deps: CampaignStoreDeps,
   campaign: CampaignRow,
   message: MessageRow,
   enrollmentId: string,
@@ -354,9 +391,9 @@ function enqueueSend(
   scheduledAt: string,
   now: Date,
 ): boolean {
-  if (message.channel === "LINKEDIN") return false;
+  if (message.channel !== "EMAIL" || message.direction !== "OUT") return false;
   const at = now.toISOString();
-  const result = db
+  const result = deps.db
     .prepare(
       `INSERT OR IGNORE INTO outbox
          (message_id, state, idempotency_key, provider, next_attempt_at, created_at, updated_at)
@@ -365,7 +402,7 @@ function enqueueSend(
     .run(
       message.id,
       `campaign:${campaign.id}:${enrollmentId}:${stepIndex}`,
-      providerFor(message),
+      providerFor(deps),
       scheduledAt,
       at,
       at,
@@ -455,11 +492,16 @@ function processEnrollment(
       return outcome;
     }
     const message = deps.repositories.messages.get(pending);
-    if (message === null) {
+    if (
+      message === null ||
+      message.direction !== "OUT" ||
+      message.channel !== "EMAIL" ||
+      message.status !== "APPROVED"
+    ) {
       persist();
       return outcome;
     }
-    if (enqueueSend(deps.db, campaign, message, enrollment.id, index, nextSendAt(campaign, deps, now), now)) {
+    if (enqueueSend(deps, campaign, message, enrollment.id, index, nextSendAt(campaign, deps, now), now)) {
       outcome.queued += 1;
     }
     persist();
@@ -522,10 +564,15 @@ export function onMessageSent(messageId: string, deps: CampaignDeps): CampaignEv
 
     const steps = parseSteps(enrollment.steps);
     const step = steps[enrollment.step_index];
-    const nextIndex =
-      step !== undefined && (step.type === "approve" || step.type === "send")
-        ? enrollment.step_index + 1
-        : enrollment.step_index;
+    let nextIndex = enrollment.step_index;
+    if (step !== undefined) {
+      if (step.type === "send") {
+        nextIndex = enrollment.step_index + 1;
+      } else if (step.type === "approve" || step.type === "wait") {
+        const sendIdx = steps.findIndex((s, i) => i >= enrollment.step_index && s.type === "send");
+        nextIndex = sendIdx !== -1 ? sendIdx + 1 : enrollment.step_index + 1;
+      }
+    }
 
     saveEnrollment(
       deps.db,
@@ -534,7 +581,7 @@ export function onMessageSent(messageId: string, deps: CampaignDeps): CampaignEv
         status: enrollment.status,
         stepIndex: nextIndex,
         pendingMessageId: null,
-        nextStepAt: now.toISOString(),
+        nextStepAt: null,
       },
       now,
     );
@@ -557,6 +604,7 @@ function pauseForOpportunity(
         WHERE opportunity_id = ? AND status = 'ACTIVE'`,
     )
     .run(pausedBy, deps.now().toISOString(), opportunityId);
+  cancelQueuedForOpportunity(deps.db, opportunityId);
   return { enrollments: Number(result.changes), advanced: 0 };
 }
 
@@ -580,6 +628,7 @@ export function pauseCampaign(campaignId: string, deps: CampaignStoreDeps): Camp
         WHERE campaign_id = ? AND status = 'ACTIVE'`,
     )
     .run(now, campaignId);
+  cancelQueuedForCampaign(deps.db, campaignId);
   return campaign;
 }
 

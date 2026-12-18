@@ -30,6 +30,8 @@ export interface ApprovalOutbox {
   get(messageId: string): { readonly state: string } | null;
   /** Ensures the message has a QUEUED row and returns its state. */
   queue(messageId: string): string;
+  /** Removes a pending QUEUED row when a message is denied. */
+  cancel?(messageId: string): void;
 }
 
 /** One open card, kept so a decision by request id can find its CRM message. */
@@ -61,6 +63,8 @@ export interface ApprovalDeps {
   readonly openRequestId: (threadId: string) => string | null;
   /** Open cards by request id; one entry per message. */
   readonly pending: PendingApprovalStore;
+  /** Optional hook invoked after marking APPROVED; return an outbox state string to override immediate queueing. */
+  readonly onApproved?: (message: MessageRow) => string | undefined;
 }
 
 export type RequestApprovalResult =
@@ -171,18 +175,24 @@ export function resolveApproval(requestId: string, decision: ApprovalDecision, d
   if (message === null) return { ok: false, reason: "NOT_FOUND" };
 
   if (decision === "allow") {
+    if (message.direction !== "OUT" || message.channel !== "EMAIL") {
+      return { ok: true, messageId: entry.messageId, status: message.status, outbox: "DISABLED" };
+    }
     const updated = deps.messages.update(entry.messageId, { status: "APPROVED" });
-    const outbox = deps.outbox.queue(entry.messageId);
+    const approved = updated ?? { ...message, status: "APPROVED" as const };
+    const overridden = deps.onApproved?.(approved);
+    const outbox = overridden !== undefined ? overridden : deps.outbox.queue(entry.messageId);
     deps.activities.create({
       entity_type: "message",
       entity_id: entry.messageId,
       type: "approval_allowed",
       detail: JSON.stringify({ requestId, outbox }),
     });
-    return { ok: true, messageId: entry.messageId, status: updated?.status ?? "APPROVED", outbox };
+    return { ok: true, messageId: entry.messageId, status: approved.status, outbox };
   }
 
   const updated = deps.messages.update(entry.messageId, { status: "DRAFT" });
+  deps.outbox.cancel?.(entry.messageId);
   deps.activities.create({
     entity_type: "message",
     entity_id: entry.messageId,

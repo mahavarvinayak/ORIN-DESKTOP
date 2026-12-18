@@ -195,7 +195,7 @@ function inboundMail(read: ReadMessage, entry: InboxEntry): InboundMail {
     subject: read.subject === "" ? entry.subject : read.subject,
     text: read.text,
     messageId: read.messageId ?? `uid:${read.uid}`,
-    date: read.date ?? new Date(entry.at).toISOString(),
+    date: Number.isFinite(entry.at) ? new Date(entry.at).toISOString() : (read.date ?? new Date().toISOString()),
   };
 }
 

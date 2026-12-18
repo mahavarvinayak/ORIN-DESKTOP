@@ -106,6 +106,8 @@ export interface SendDeps {
   readonly activities: SendActivityRepository;
   readonly senders: Senders;
   readonly now: () => Date;
+  readonly canSend?: (message: MessageRow) => boolean;
+  readonly onSent?: (message: MessageRow, providerMsgId: string, at: Date) => void;
 }
 
 export type SkipReason =
@@ -115,6 +117,10 @@ export type SkipReason =
   | "NOT_CLAIMABLE"
   | "NO_SENDER"
   | "MESSAGE_MISSING"
+  | "NOT_APPROVED"
+  | "INVALID_DIRECTION"
+  | "INVALID_CHANNEL"
+  | "BLOCKED"
   | "STALE_CLAIM";
 
 export type SendMessageResult =
@@ -178,6 +184,22 @@ export async function sendMessage(
     deps.outbox.release(messageId, claimToken, deps.now());
     return { outcome: "SKIPPED", reason: "MESSAGE_MISSING" };
   }
+  if (message.direction !== "OUT") {
+    deps.outbox.release(messageId, claimToken, deps.now());
+    return { outcome: "SKIPPED", reason: "INVALID_DIRECTION" };
+  }
+  if (message.channel !== "EMAIL") {
+    deps.outbox.release(messageId, claimToken, deps.now());
+    return { outcome: "SKIPPED", reason: "INVALID_CHANNEL" };
+  }
+  if (message.status !== "APPROVED") {
+    deps.outbox.release(messageId, claimToken, deps.now());
+    return { outcome: "SKIPPED", reason: "NOT_APPROVED" };
+  }
+  if (deps.canSend !== undefined && !deps.canSend(message)) {
+    deps.outbox.release(messageId, claimToken, deps.now());
+    return { outcome: "SKIPPED", reason: "BLOCKED" };
+  }
 
   const provider = isSendProvider(record.provider) ? record.provider : null;
   const sender = provider === null ? undefined : deps.senders[provider];
@@ -218,6 +240,11 @@ export async function sendMessage(
       provider,
       providerMsgId: reply.providerMsgId,
     });
+    try {
+      deps.onSent?.(message, reply.providerMsgId, at);
+    } catch {
+      // Never undo or mask a send already recorded as accepted.
+    }
     return { outcome: "SENT", providerMsgId: reply.providerMsgId };
   }
 

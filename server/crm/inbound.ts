@@ -221,7 +221,7 @@ export function applyInbound(
       subject: mail.subject,
       body: mail.text,
       status: "REPLIED",
-      sent_at: mail.date,
+      sent_at: Number.isFinite(Date.parse(mail.date)) ? new Date(Date.parse(mail.date)).toISOString() : null,
     });
 
     deps.activities.create({

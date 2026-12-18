@@ -9,6 +9,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { LINKEDIN_SEND_DISABLED_MESSAGE, getLinkedInGuardStatus } from "../linkedin-guard.ts";
 import { compileToolSchema, schemaProblems } from "../mcp-schema-validator.ts";
 import { isWorkdayOpen, readCapsConfig } from "./caps.ts";
+import { resolveEmailSendProvider } from "./connections.ts";
 import type { Outbox } from "./outbox.ts";
 import type { CrmRepositories } from "./repositories.ts";
 import {
@@ -376,7 +377,7 @@ function queueSend(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolRes
   const { repositories, outbox, db } = deps.service;
   const message = repositories.messages.get(messageId);
   if (message === null) return fail(`No message with id ${messageId}.`);
-  if (message.channel === "LINKEDIN") return fail(LINKEDIN_SEND_DISABLED_MESSAGE);
+  if (message.channel !== "EMAIL") return fail(LINKEDIN_SEND_DISABLED_MESSAGE);
   if (message.direction !== "OUT") return fail(`Message ${messageId} is not an outgoing message.`);
   if (message.status !== "APPROVED") {
     return fail(`Message ${messageId} is ${message.status}; only an APPROVED message can be queued. Get a person's approval first.`);
@@ -390,7 +391,7 @@ function queueSend(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolRes
     });
   }
   const at = (deps.now ?? (() => new Date()))().toISOString();
-  const provider = "smtp";
+  const provider = resolveEmailSendProvider(repositories.connections.get("mail"));
   const inserted = db
     .prepare(
       `INSERT OR IGNORE INTO outbox

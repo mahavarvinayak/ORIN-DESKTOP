@@ -21,8 +21,12 @@ import {
 } from "../crm/approval.ts";
 import { SettingsPendingApprovals } from "../crm/approval-store.ts";
 import {
+  advance,
+  ensureCampaignSchema,
   enrollOpportunity,
   enrollmentCounts,
+  hasActivePendingEnrollment,
+  onMessageSent,
   pauseCampaign,
   resumeCampaign,
   type CampaignDeps,
@@ -36,6 +40,8 @@ import {
   disconnectConnection,
   listConnections,
   mailOAuthStatus,
+  mailOAuthToolkitFor,
+  resolveEmailSendProvider,
   testConnection,
   type ConnectionProbes,
   type MailOAuthDeps,
@@ -58,8 +64,8 @@ import { CrmScheduler } from "../crm/scheduler.ts";
 import { scoreOpportunity } from "../crm/scoring.ts";
 import { createComposioSender, createSmtpSender, type LinkedInApproval } from "../crm/senders.ts";
 import { getCrmService, type CrmService } from "../crm/service.ts";
-import type { Senders, SendRequest } from "../crm/send.ts";
-import type { CrmTable, MessageStatus, SavedViewRow } from "../crm/types.ts";
+import type { Sender, Senders, SendRequest } from "../crm/send.ts";
+import type { CrmTable, MessageRow, MessageStatus, OpportunityStage, SavedViewRow } from "../crm/types.ts";
 import { isWidgetKey, parseWidgetRange } from "../crm/widgets.ts";
 import { openGuard, sendMessage as sendMail } from "../email/client.ts";
 import { EmailStore } from "../email/store.ts";
@@ -477,6 +483,12 @@ function recheckSend(crm: CrmService, request: SendRequest): void {
   if (outbox === null || outbox.state !== "SENDING") {
     throw new Error("The send is no longer claimed by this worker.");
   }
+  if (message.direction !== "OUT") {
+    throw new Error("Only outgoing messages can be sent.");
+  }
+  if (message.status !== "SENDING" && message.status !== "APPROVED") {
+    throw new Error("The message is no longer approved for sending.");
+  }
   if (message.channel !== "EMAIL") {
     throw new Error("The connected-app sender can only send email.");
   }
@@ -520,46 +532,52 @@ function crmScheduler(_hosts: CrmRouteHosts = {}): CrmScheduler {
 
   const crm = getCrmService();
   const mailstore = new EmailStore(DATA_DIR);
-  const cfg = loadConfig();
-  const senders: Senders = {
-    smtp: createSmtpSender({
-      account: () => {
-        const named = crm.repositories.connections.get("mail")?.account;
-        const mailable = mailstore.list().filter((account) => account.smtp !== undefined);
-        return (
-          mailable.find((account) => named !== undefined && account.address.toLowerCase() === named.toLowerCase()) ??
-          mailable[0] ??
-          null
-        );
-      },
-      recipient: (request) => {
-        if (request.personId === null) return null;
-        const email = crm.repositories.people.get(request.personId)?.email;
-        return email ? email : null;
-      },
-      guard: openGuard,
-      send: sendMail,
-    }),
-  };
-  if (connectedAppsConfigured(cfg)) {
-    senders.composio = createComposioSender({
-      relay: (payload, beforeSend) => relayMcp(cfg, payload, undefined, beforeSend),
-      recheck: (request) => recheckSend(crm, request),
-      call: (request) => ({
-        name: "GMAIL_SEND_EMAIL",
-        arguments: {
-          recipient_email: recipientEmail(crm, request.personId),
-          subject: request.subject,
-          body: request.body,
-        },
-      }),
-      providerMsgId: (_request, body) =>
-        providerIdFrom(
-          body !== null && typeof body === "object" && !Array.isArray(body) ? body.result : undefined,
-        ),
-    });
-  }
+  const composioSender: Sender = createComposioSender({
+    relay: (payload, beforeSend) => relayMcp(loadConfig(), payload, undefined, beforeSend),
+    recheck: (request) => recheckSend(crm, request),
+    call: (request) => {
+      const to = recipientEmail(crm, request.personId);
+      const toolkit = mailOAuthToolkitFor(crm.repositories.connections.get("mail"));
+      if (toolkit === "outlook") {
+        const args: Record<string, string> = { to_email: to, subject: request.subject, body: request.body };
+        return { name: "OUTLOOK_OUTLOOK_SEND_EMAIL", arguments: args };
+      }
+      const args: Record<string, string> = { recipient_email: to, subject: request.subject, body: request.body };
+      return { name: "GMAIL_SEND_EMAIL", arguments: args };
+    },
+    providerMsgId: (_request, body) =>
+      providerIdFrom(
+        body !== null && typeof body === "object" && !Array.isArray(body) ? body.result : undefined,
+      ),
+  });
+  const smtpSender = createSmtpSender({
+    account: () => {
+      const named = crm.repositories.connections.get("mail")?.account;
+      const mailable = mailstore.list().filter((account) => account.smtp !== undefined);
+      return (
+        mailable.find((account) => named !== undefined && account.address.toLowerCase() === named.toLowerCase()) ??
+        mailable[0] ??
+        null
+      );
+    },
+    recipient: (request) => {
+      if (request.personId === null) return null;
+      const email = crm.repositories.people.get(request.personId)?.email;
+      return email ? email : null;
+    },
+    guard: openGuard,
+    send: sendMail,
+  });
+  // Read Composio config dynamically so keys saved after startup take effect without a restart.
   // LinkedIn automated sending is intentionally not wired in ORIN v1 (read-only co-pilot).
+  const senders: Senders = {
+    smtp: smtpSender,
+    get composio(): Sender | undefined {
+      return connectedAppsConfigured(loadConfig()) ? composioSender : undefined;
+    },
+  };
+  const TERMINAL_STAGES: ReadonlySet<OpportunityStage> = new Set(["SENT", "REPLIED", "BOUNCED", "ARCHIVED"]);
+  const BAD_EMAIL_STATUSES = new Set(["INVALID_SYNTAX", "DISPOSABLE", "NO_MX_RECORD", "UNDELIVERABLE"]);
   const built = new CrmScheduler({
     db: crm.db,
     send: {
@@ -568,8 +586,49 @@ function crmScheduler(_hosts: CrmRouteHosts = {}): CrmScheduler {
       activities: crm.repositories.activities,
       senders,
       now: () => new Date(),
+      canSend: (message: MessageRow) => {
+        if (message.campaign_id !== null) {
+          const campaign = crm.repositories.campaigns.get(message.campaign_id);
+          if (campaign === null || campaign.status !== "ACTIVE") return false;
+          if (message.opportunity_id !== null) {
+            ensureCampaignSchema(crm.db);
+            const paused = crm.db
+              .prepare(
+                "SELECT 1 FROM campaign_enrollments WHERE campaign_id = ? AND opportunity_id = ? AND status IN ('PAUSED', 'STOPPED') LIMIT 1",
+              )
+              .get(message.campaign_id, message.opportunity_id);
+            if (paused !== undefined) return false;
+          }
+        }
+        if (message.opportunity_id !== null) {
+          const opp = crm.repositories.opportunities.get(message.opportunity_id);
+          if (opp !== null && (opp.stage === "REPLIED" || opp.stage === "BOUNCED" || opp.stage === "ARCHIVED")) {
+            return false;
+          }
+        }
+        if (message.person_id !== null) {
+          const person = crm.repositories.people.get(message.person_id);
+          if (person !== null && BAD_EMAIL_STATUSES.has(person.email_status)) return false;
+        }
+        return true;
+      },
+      onSent: (message: MessageRow, _providerMsgId: string, at: Date) => {
+        if (message.opportunity_id !== null) {
+          const opp = crm.repositories.opportunities.get(message.opportunity_id);
+          if (opp !== null && !TERMINAL_STAGES.has(opp.stage)) {
+            crm.repositories.opportunities.update(opp.id, { stage: "SENT" });
+          }
+        }
+        onMessageSent(message.id, { ...campaignDeps(crm), now: () => at });
+      },
     },
     caps: new CapsGate(crm.repositories.settings),
+    beforeTick: (now: Date) => {
+      const deps = { ...campaignDeps(crm), now: () => now };
+      for (const campaign of crm.repositories.campaigns.list()) {
+        if (campaign.status === "ACTIVE") advance(campaign.id, deps);
+      }
+    },
   });
   scheduler = built;
   return built;
@@ -642,15 +701,25 @@ function inTransaction<T>(db: DatabaseSync, work: () => T): T {
  * and a FAILED row whose outcome is known is requeued. Any other state is left
  * alone, so a second call never duplicates a row or steals a live claim.
  */
+function cancelQueuedOutbox(db: DatabaseSync, messageId: string): void {
+  db.prepare("DELETE FROM outbox WHERE message_id = ? AND state = 'QUEUED'").run(messageId);
+}
+
 function queueOutbox(crm: CrmService, messageId: string): string {
+  const message = crm.repositories.messages.get(messageId);
+  if (message === null || message.direction !== "OUT" || message.channel !== "EMAIL") return "DISABLED";
+  if (message.status !== "APPROVED") return "NOT_APPROVED";
+  const provider = resolveEmailSendProvider(crm.repositories.connections.get("mail"));
   const existing = crm.outbox.get(messageId);
   if (existing !== null) {
-    if (existing.state === "FAILED" && existing.outcome_known === 1) crm.outbox.retry(messageId, new Date());
+    if (existing.state === "FAILED" && existing.outcome_known === 1) {
+      crm.outbox.retry(messageId, new Date());
+      crm.db
+        .prepare("UPDATE outbox SET provider = ?, updated_at = ? WHERE message_id = ? AND state = 'QUEUED'")
+        .run(provider, new Date().toISOString(), messageId);
+    }
     return crm.outbox.get(messageId)?.state ?? existing.state;
   }
-  const message = crm.repositories.messages.get(messageId);
-  if (message?.channel === "LINKEDIN") return "DISABLED";
-  const provider = "smtp";
   const at = new Date().toISOString();
   crm.db
     .prepare(
@@ -662,10 +731,20 @@ function queueOutbox(crm: CrmService, messageId: string): string {
   return crm.outbox.get(messageId)?.state ?? "QUEUED";
 }
 
+function approveMessageOutbox(crm: CrmService, messageId: string): string {
+  const message = crm.repositories.messages.get(messageId);
+  if (message !== null && message.campaign_id !== null && hasActivePendingEnrollment(crm.db, messageId)) {
+    advance(message.campaign_id, campaignDeps(crm));
+    return crm.outbox.get(messageId)?.state ?? "DEFERRED";
+  }
+  return queueOutbox(crm, messageId);
+}
+
 function approvalOutbox(crm: CrmService): ApprovalOutbox {
   return {
     get: (messageId) => crm.outbox.get(messageId),
     queue: (messageId) => queueOutbox(crm, messageId),
+    cancel: (messageId) => cancelQueuedOutbox(crm.db, messageId),
   };
 }
 
@@ -682,6 +761,7 @@ function approvalDeps(crm: CrmService, host: CrmApprovalHost): ApprovalDeps {
     callsFor: (messageId) => [{ slug: "CRM_SEND_MESSAGE", arguments: { message_id: messageId } }],
     openRequestId: (threadId) => openApprovalRequestId(host.store, threadId),
     pending: new SettingsPendingApprovals(crm.repositories.settings),
+    onApproved: (message) => approveMessageOutbox(crm, message.id),
   };
 }
 
@@ -946,7 +1026,8 @@ const handleCrm = async (
       if (method !== "POST") return json(res, 405, { error: "method not allowed" });
       if (id === undefined) return json(res, 404, { error: "not found" });
       const draft = repositories.messages.get(id);
-      if (draft?.channel === "LINKEDIN") return json(res, 409, { error: LINKEDIN_SEND_DISABLED_MESSAGE });
+      if (draft !== null && draft.direction !== "OUT") return json(res, 409, { error: "only outgoing messages can be sent for approval" });
+      if (draft !== null && draft.channel !== "EMAIL") return json(res, 409, { error: LINKEDIN_SEND_DISABLED_MESSAGE });
       const host = approvalHostFor(hosts);
       if (host === null) return json(res, 503, { error: "approval service is not available" });
       const requested = requestApproval(id, approvalDeps(crm, host));
@@ -973,13 +1054,15 @@ const handleCrm = async (
     if (message === null) return json(res, 404, { error: "not found" });
 
     if (action === "approve") {
-      if (message.channel === "LINKEDIN") return json(res, 409, { error: LINKEDIN_SEND_DISABLED_MESSAGE });
+      if (message.direction !== "OUT") return json(res, 409, { error: "only outgoing messages can be approved" });
+      if (message.channel !== "EMAIL") return json(res, 409, { error: LINKEDIN_SEND_DISABLED_MESSAGE });
       if (!APPROVE_FROM.has(message.status)) {
         return json(res, 409, { error: `cannot approve a ${message.status} message` });
       }
+      if (message.campaign_id !== null) ensureCampaignSchema(crm.db);
       const updated = inTransaction(crm.db, () => {
         const row = repositories.messages.update(id, { status: "APPROVED" });
-        queueOutbox(crm, id);
+        approveMessageOutbox(crm, id);
         return row;
       });
       recordMessageActivity(repositories, id, "approved", { from: message.status });
@@ -989,12 +1072,19 @@ const handleCrm = async (
       if (!DENY_FROM.has(message.status)) {
         return json(res, 409, { error: `cannot deny a ${message.status} message` });
       }
-      const updated = repositories.messages.update(id, { status: "DRAFT" });
+      if (crm.outbox.get(id)?.state === "SENDING") {
+        return json(res, 409, { error: "a send is already in progress" });
+      }
+      const updated = inTransaction(crm.db, () => {
+        cancelQueuedOutbox(crm.db, id);
+        return repositories.messages.update(id, { status: "DRAFT" });
+      });
       recordMessageActivity(repositories, id, "denied", { from: message.status });
       return json(res, 200, updated);
     }
     if (action === "send") {
-      if (message.channel === "LINKEDIN") return json(res, 409, { error: LINKEDIN_SEND_DISABLED_MESSAGE });
+      if (message.direction !== "OUT") return json(res, 409, { error: "only outgoing messages can be sent" });
+      if (message.channel !== "EMAIL") return json(res, 409, { error: LINKEDIN_SEND_DISABLED_MESSAGE });
       const record = crm.outbox.get(id);
       if (record?.state === "SENDING") {
         return json(res, 409, { error: "a send is already in progress" });
@@ -1002,12 +1092,22 @@ const handleCrm = async (
       if (record?.state === "UNKNOWN") {
         return json(res, 409, { error: "the previous send outcome is unknown; reconcile it before sending again" });
       }
-      if (record?.state === "SENT") return json(res, 200, { state: "SENT" });
+      if (record?.state === "SENT" || message.status === "SENT") return json(res, 200, { state: "SENT" });
+      if (message.status !== "APPROVED") {
+        return json(res, 409, { error: "only an APPROVED message can be sent" });
+      }
+      if (recipientEmail(crm, message.person_id).trim() === "") {
+        return json(res, 400, { error: "message has no recipient email address" });
+      }
+      if (message.subject.trim() === "" || message.body.trim() === "") {
+        return json(res, 400, { error: "message subject and body are required" });
+      }
       const state = inTransaction(crm.db, () => queueOutbox(crm, id));
       return json(res, 200, { state });
     }
 
-    if (message.channel === "LINKEDIN") return json(res, 409, { error: LINKEDIN_SEND_DISABLED_MESSAGE });
+    if (message.direction !== "OUT") return json(res, 409, { error: "only outgoing messages can be retried" });
+    if (message.channel !== "EMAIL") return json(res, 409, { error: LINKEDIN_SEND_DISABLED_MESSAGE });
     const record = crm.outbox.get(id);
     if (record === null) return json(res, 404, { error: "not found" });
     if (record.state !== "FAILED" || record.outcome_known !== 1) {
