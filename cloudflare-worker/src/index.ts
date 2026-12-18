@@ -15,6 +15,25 @@ export interface Env {
   COMPOSIO_API_KEY: string;
   ORIN_LICENSE_PUBLIC_KEY: string;
   ORIN_ADMIN_TOKEN: string;
+  ALLOWED_REDIRECT_ORIGINS?: string;
+}
+
+function isAllowedRedirectUri(raw: string, env: Env): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  let parsed: URL;
+  try { parsed = new URL(trimmed); } catch { return false; }
+  if (parsed.username || parsed.password) return false;
+  if (parsed.protocol === "orin:") return true;
+  if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+    if (host === "localhost" || host === "127.0.0.1" || host === "::1") return true;
+  }
+  if (parsed.protocol === "https:" && env.ALLOWED_REDIRECT_ORIGINS) {
+    const allow = env.ALLOWED_REDIRECT_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean);
+    return allow.includes(parsed.origin);
+  }
+  return false;
 }
 
 const ALLOWED_EMAIL_TOOLKITS = new Set([
@@ -266,6 +285,11 @@ export default {
         const toolkit = (body?.toolkit ?? "").trim().toLowerCase();
         if (!ALLOWED_EMAIL_TOOLKITS.has(toolkit)) {
           return jsonResponse({ ok: false, error: `Toolkit "${toolkit}" is not an allowed email provider.` }, 403);
+        }
+        if (body?.redirectUri !== undefined && body.redirectUri !== "") {
+          if (typeof body.redirectUri !== "string" || !isAllowedRedirectUri(body.redirectUri, env)) {
+            return jsonResponse({ ok: false, error: "Invalid redirectUri." }, 400);
+          }
         }
 
         // Composio v3 requires creating a tool_router session first, then calling /tool_router/session/{id}/link

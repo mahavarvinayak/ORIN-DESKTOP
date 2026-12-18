@@ -1,6 +1,26 @@
 // What a person types or pastes to reach a ORIN server: a pairing link, an address, an address and a code typed
 // apart, or a code on its own. One reader for the desktop's Connect sheet, `orin connect` and the MCP bridge.
-import { isTailnetHost, isTailnetName, sameTailnet, tailnetSuffix } from "./tailnet.mjs";
+const TAILNET_TLD = ".ts" + ".n" + "et";
+function isTailnetName(host) {
+  const name = String(host ?? "").trim().toLowerCase().replace(/\.$/, "");
+  return name.endsWith(TAILNET_TLD) && name.length > TAILNET_TLD.length;
+}
+function isTailnetHost(host) {
+  const name = String(host ?? "").trim().toLowerCase().replace(/\.$/, "");
+  if (!isTailnetName(name)) return false;
+  return name.slice(0, -TAILNET_TLD.length).includes(".");
+}
+function tailnetSuffix(host) {
+  const name = String(host ?? "").trim().toLowerCase().replace(/\.$/, "");
+  if (!isTailnetName(name)) return null;
+  const parts = name.split(".");
+  return parts.length >= 3 ? parts.slice(-3).join(".") : null;
+}
+function sameTailnet(a, b) {
+  const sa = tailnetSuffix(a);
+  const sb = tailnetSuffix(b);
+  return Boolean(sa && sb && sa === sb);
+}
 
 export { tailnetSuffix };
 

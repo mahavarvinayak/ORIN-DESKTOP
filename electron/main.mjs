@@ -266,6 +266,29 @@ async function resolveUiUrl() {
   return needsOnboarding ? `${base}/onboarding` : `${base}/`;
 }
 
+function isAllowedAppOrigin(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return false;
+  try {
+    const target = new URL(raw);
+    if (target.protocol !== "http:" && target.protocol !== "https:") return false;
+    const allowed = [new URL(serverUrl).origin];
+    if (!app.isPackaged) {
+      try { allowed.push(new URL(UI_DEV_URL).origin); } catch {}
+    }
+    return allowed.includes(target.origin);
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedIpcEvent(event) {
+  if (!event || !mainWindow || mainWindow.isDestroyed()) return false;
+  if (event.sender !== mainWindow.webContents) return false;
+  const frame = event.senderFrame;
+  if (!frame || frame !== mainWindow.webContents.mainFrame) return false;
+  return isAllowedAppOrigin(frame.url);
+}
+
 function isAllowedExternalUrl(raw) {
   if (typeof raw !== "string" || !raw.trim()) return false;
   try {
@@ -325,6 +348,18 @@ function createMainWindow() {
     return { action: "deny" };
   });
 
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    if (isAllowedAppOrigin(url)) return;
+    event.preventDefault();
+    if (isAllowedExternalUrl(url)) void shell.openExternal(url);
+  });
+
+  mainWindow.webContents.on("will-redirect", (event, url, _isInPlace, isMainFrame) => {
+    if (isMainFrame === false) return;
+    if (isAllowedAppOrigin(url)) return;
+    event.preventDefault();
+  });
+
   mainWindow.on("close", (event) => {
     if (!quitting && process.platform !== "darwin" && tray) {
       event.preventDefault();
@@ -341,15 +376,20 @@ function createMainWindow() {
 }
 
 function registerIpc() {
-  ipcMain.handle("desktop:version", () => app.getVersion());
-  ipcMain.handle("desktop-profile:system-name", () => {
+  const origHandle = ipcMain.handle.bind(ipcMain);
+  const handle = (channel, listener) => origHandle(channel, (event, ...args) => {
+    if (!isTrustedIpcEvent(event)) throw new Error("Forbidden IPC origin");
+    return listener(event, ...args);
+  });
+  handle("desktop:version", () => app.getVersion());
+  handle("desktop-profile:system-name", () => {
     try {
       return os.userInfo().username || "User";
     } catch {
       return "User";
     }
   });
-  ipcMain.handle("dialog:confirm", async (_e, message) => {
+  handle("dialog:confirm", async (_e, message) => {
     const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     const options = {
       type: "question",
@@ -361,7 +401,7 @@ function registerIpc() {
     const result = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
     return result.response === 1;
   });
-  ipcMain.handle("folder:pick", async (_e, current) => {
+  handle("folder:pick", async (_e, current) => {
     const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
     const options = { properties: ["openDirectory"] };
     if (typeof current === "string" && current.trim()) {
@@ -372,7 +412,7 @@ function registerIpc() {
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
-  ipcMain.handle("shell:open-folder", async (_e, folderPath) => {
+  handle("shell:open-folder", async (_e, folderPath) => {
     if (typeof folderPath !== "string" || !folderPath.trim()) return "invalid";
     try {
       const stat = fs.statSync(folderPath);
@@ -387,7 +427,7 @@ function registerIpc() {
       return "failed";
     }
   });
-  ipcMain.handle("shell:reveal-in-folder", (_e, targetPath) => {
+  handle("shell:reveal-in-folder", (_e, targetPath) => {
     if (typeof targetPath !== "string" || !targetPath.trim()) return "invalid";
     if (!fs.existsSync(targetPath)) return "missing";
     try {
@@ -397,7 +437,7 @@ function registerIpc() {
       return "invalid";
     }
   });
-  ipcMain.handle("shell:open-external", async (_e, url) => {
+  handle("shell:open-external", async (_e, url) => {
     if (!isAllowedExternalUrl(url)) return false;
     try {
       await shell.openExternal(url);
@@ -406,7 +446,7 @@ function registerIpc() {
       return false;
     }
   });
-  ipcMain.handle("desktop:open-logs-folder", async () => {
+  handle("desktop:open-logs-folder", async () => {
     const folder = startupLogDir();
     try {
       const error = await shell.openPath(folder);
@@ -415,7 +455,7 @@ function registerIpc() {
       return { folder, opened: false, error: err instanceof Error ? err.message : String(err) };
     }
   });
-  ipcMain.handle("clipboard:write", (_e, text) => {
+  handle("clipboard:write", (_e, text) => {
     try {
       if (typeof text === "string") clipboard.writeText(text);
       return true;
@@ -423,26 +463,26 @@ function registerIpc() {
       return false;
     }
   });
-  ipcMain.handle("window:minimize", () => {
+  handle("window:minimize", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
     mainWindow.minimize();
     return true;
   });
-  ipcMain.handle("window:maximize", () => {
+  handle("window:maximize", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
     if (mainWindow.isMaximized()) mainWindow.unmaximize();
     else mainWindow.maximize();
     return true;
   });
-  ipcMain.handle("window:state", () => ({
+  handle("window:state", () => ({
     maximized: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized()),
   }));
-  ipcMain.handle("window:close", () => {
+  handle("window:close", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
     mainWindow.close();
     return true;
   });
-  ipcMain.handle("license:activate", async (_e, key) => {
+  handle("license:activate", async (_e, key) => {
     try {
       const res = await fetch(`${serverUrl}/api/license/activate`, {
         method: "POST",
@@ -455,7 +495,7 @@ function registerIpc() {
     }
   });
   // Copies the install command to the clipboard and opens a blank terminal (never auto-executes arbitrary strings).
-  ipcMain.handle("terminal:open-install", async (_e, command) => {
+  handle("terminal:open-install", async (_e, command) => {
     if (typeof command !== "string" || !command.trim()) return false;
     try {
       clipboard.writeText(command.trim());
@@ -481,12 +521,12 @@ function registerIpc() {
       return false;
     }
   });
-  ipcMain.handle("updater:state", () => updater?.getState() ?? { status: "idle", automatic: true, configured: false, installMode: "restart" });
-  ipcMain.handle("updater:check", () => updater?.check({ background: false }));
-  ipcMain.handle("updater:install", () => updater?.install());
-  ipcMain.handle("updater:seen", () => updater?.seen());
-  ipcMain.handle("updater:set-automatic", (_e, on) => updater?.setAutomatic(Boolean(on)));
-  ipcMain.handle("app:relaunch", () => {
+  handle("updater:state", () => updater?.getState() ?? { status: "idle", automatic: true, configured: false, installMode: "restart" });
+  handle("updater:check", () => updater?.check({ background: false }));
+  handle("updater:install", () => updater?.install());
+  handle("updater:seen", () => updater?.seen());
+  handle("updater:set-automatic", (_e, on) => updater?.setAutomatic(Boolean(on)));
+  handle("app:relaunch", () => {
     quitting = true;
     stopServer();
     tray?.destroy();

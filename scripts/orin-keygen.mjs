@@ -75,7 +75,12 @@ function cmdKeygen(args) {
   if (args.out) {
     const outPath = path.resolve(args.out);
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, privPem, { mode: 0o600 });
+    try {
+      fs.writeFileSync(outPath, privPem, { mode: 0o600, flag: args.force ? "w" : "wx" });
+    } catch (err) {
+      if (err && err.code === "EEXIST") throw new Error(`Private key already exists at ${outPath}. Pass --force to overwrite.`);
+      throw err;
+    }
     console.log(`Private key saved to: ${outPath} (keep this secret, NEVER commit to git)`);
   } else {
     console.log("=== PRIVATE KEY (KEEP SECRET) ===");

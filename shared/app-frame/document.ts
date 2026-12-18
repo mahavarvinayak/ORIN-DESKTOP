@@ -44,7 +44,7 @@ export function buildSrcdoc(input: { html: string; csp: string; botHelper?: bool
 const PUBLISHED_ORIN = "(function(){var no=function(){return Promise.reject(new Error(" + JSON.stringify(PUBLISHED_PAGE_NO_BOT) + "))};" +
   "window.orin={theme:matchMedia(\"(prefers-color-scheme: dark)\").matches?\"dark\":\"light\"," +
   "send:function(){return Promise.resolve()},setContext:function(){return Promise.resolve()}," +
-  "open:function(u){window.open(String(u),\"_blank\",\"noopener\");return Promise.resolve()}," +
+  "open:function(u){try{var p=new URL(String(u),location.href);if(p.protocol===\"http:\"||p.protocol===\"https:\")window.open(p.href,\"_blank\",\"noopener,noreferrer\")}catch(e){}return Promise.resolve()}," +
   "data:{query:no},state:{get:no,set:no,keys:no},connectors:{call:no,list:no}};})();";
 
 /** A bot's HTML page as a published page serves it: the theme colours the chat would give it, and a quiet orin. */

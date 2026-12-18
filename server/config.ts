@@ -1036,8 +1036,21 @@ const CLAUDE_ROUTING_ENV = [
 ] as const;
 
 /** The workspace Anthropic key must never reach a Claude instance with its own routing: it would go as x-api-key to that host. */
+function readEnvCI(environment: Record<string, string> | undefined, key: string): string | undefined {
+  if (!environment) return undefined;
+  if (Object.hasOwn(environment, key)) return environment[key];
+  const target = key.toUpperCase();
+  for (const [k, v] of Object.entries(environment)) {
+    if (k.toUpperCase() === target) return v;
+  }
+  return undefined;
+}
+
 export function claudeInstanceOwnsRouting(environment: Record<string, string> | undefined): boolean {
-  return CLAUDE_ROUTING_ENV.some((key) => typeof environment?.[key] === "string" && environment[key] !== "");
+  return CLAUDE_ROUTING_ENV.some((key) => {
+    const val = readEnvCI(environment, key);
+    return typeof val === "string" && val !== "";
+  });
 }
 
 const sameUrl = (a: string, b: string) => a.trim().replace(/\/+$/u, "") === b.trim().replace(/\/+$/u, "");
@@ -1059,26 +1072,26 @@ export function instanceOwnsRouting(
     case "claudeAgent":
       return claudeInstanceOwnsRouting(entry.environment);
     case "openai-compat":
-      return own(config.key) || own(entry.environment?.OPENAI_COMPAT_API_KEY)
-        || own(entry.environment?.[compatKeyEnv])
-        || (own(config.apiKeyEnv) && config.apiKeyEnv !== compatKeyEnv)
+      return own(config.key) || own(readEnvCI(entry.environment, "OPENAI_COMPAT_API_KEY"))
+        || own(readEnvCI(entry.environment, compatKeyEnv))
+        || (own(config.apiKeyEnv) && (config.apiKeyEnv as string).toUpperCase() !== compatKeyEnv.toUpperCase())
         || ownUrl(routingDefaults?.url || cfg.openaiCompat?.url || process.env.OPENAI_COMPAT_URL || "https://openrouter.ai/api/v1");
     case "mistral":
-      return own(entry.environment?.MISTRAL_API_KEY) || ownUrl("https://api.mistral.ai/v1");
-    case "cerebras": return own(entry.environment?.CEREBRAS_API_KEY) || ownUrl("https://api.cerebras.ai/v1");
-    case "minimax": return own(entry.environment?.MINIMAX_API_KEY) || ownUrl("https://api.minimax.io/v1", "https://api.minimaxi.com/v1");
+      return own(readEnvCI(entry.environment, "MISTRAL_API_KEY")) || ownUrl("https://api.mistral.ai/v1");
+    case "cerebras": return own(readEnvCI(entry.environment, "CEREBRAS_API_KEY")) || ownUrl("https://api.cerebras.ai/v1");
+    case "minimax": return own(readEnvCI(entry.environment, "MINIMAX_API_KEY")) || ownUrl("https://api.minimax.io/v1", "https://api.minimaxi.com/v1");
     case "groq":
-      return own(entry.environment?.GROQ_API_KEY) || ownUrl("https://api.groq.com/openai/v1", cfg.groq?.url);
+      return own(readEnvCI(entry.environment, "GROQ_API_KEY")) || ownUrl("https://api.groq.com/openai/v1", cfg.groq?.url);
     case "greenference":
-      return own(entry.environment?.GREENFERENCE_API_KEY) || ownUrl("https://llm.eu.greenference.com/v1");
-    case "modelgo": return own(entry.environment?.MODELGO_API_KEY) || ownUrl("https://api.modelgo.ai/v1");
+      return own(readEnvCI(entry.environment, "GREENFERENCE_API_KEY")) || ownUrl("https://llm.eu.greenference.com/v1");
+    case "modelgo": return own(readEnvCI(entry.environment, "MODELGO_API_KEY")) || ownUrl("https://api.modelgo.ai/v1");
     case "meta":
-      return own(entry.environment?.META_API_KEY) || ownUrl("https://api.meta.ai/v1", cfg.meta?.url);
+      return own(readEnvCI(entry.environment, "META_API_KEY")) || ownUrl("https://api.meta.ai/v1", cfg.meta?.url);
     case "deepseekAgent": case "mistralVibeAgent":
       // A second DeepSeek Harness or Vibe CLI account brings its own key; the workspace key fills only an instance without one.
-      return own(entry.environment?.[entry.driver === "deepseekAgent" ? "DEEPSEEK_API_KEY" : "MISTRAL_API_KEY"]);
+      return own(readEnvCI(entry.environment, entry.driver === "deepseekAgent" ? "DEEPSEEK_API_KEY" : "MISTRAL_API_KEY"));
     case "grok":
-      return own(entry.environment?.XAI_API_KEY) || (own(config.apiKeyEnv) && config.apiKeyEnv !== "XAI_API_KEY")
+      return own(readEnvCI(entry.environment, "XAI_API_KEY")) || (own(config.apiKeyEnv) && (config.apiKeyEnv as string).toUpperCase() !== "XAI_API_KEY")
         || ownUrl("https://api.x.ai/v1", cfg.xai?.url);
     default:
       return false;
@@ -1144,7 +1157,13 @@ export function instanceConfigs(cfg: AppConfig): InstanceConfigMap {
       : undefined;
     const ownsRouting = instanceOwnsRouting(cfg, entry, routingDefaults);
     if (!ownsRouting) {
-      for (const [key, value] of injectedEnvironment(cfg, id, entry.driver)) environment[key] = value;
+      for (const [key, value] of injectedEnvironment(cfg, id, entry.driver)) {
+        const upper = key.toUpperCase();
+        for (const existing of Object.keys(environment)) {
+          if (existing !== key && existing.toUpperCase() === upper) delete environment[existing];
+        }
+        environment[key] = value;
+      }
     }
     entry.environment = environment;
     if (entry.driver === "groq" && cfg.groq?.url && !ownsRouting) {

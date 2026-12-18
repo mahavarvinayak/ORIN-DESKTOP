@@ -182,7 +182,10 @@ function verifyToken(adminDir, token, providedHw) {
   if (!sigOk) {
     return { ok: false, reason: "signature", claims };
   }
-  if (claims.hardware_id && providedHw) {
+  if (claims.hardware_id) {
+    if (!String(providedHw ?? "").trim()) {
+      return { ok: false, reason: "hardware_required", claims };
+    }
     if (String(providedHw).trim().toUpperCase() !== claims.hardware_id.toUpperCase()) {
       return { ok: false, reason: "hardware_mismatch", claims };
     }
@@ -551,7 +554,7 @@ function renderAdminHtml() {
     </div>
     <div class="actions">
       <button onclick="openVerifyModal()">Verify Key</button>
-      <button onclick="window.location='/api/export.csv'">Export CSV</button>
+      <button onclick="exportCsv()">Export CSV</button>
       <button onclick="refreshAll()">Refresh</button>
     </div>
   </header>
@@ -706,10 +709,27 @@ async function copyText(text, label) {
 }
 
 async function api(url, opts) {
-  const res = await fetch(url, opts);
+  const headers = Object.assign({}, (opts && opts.headers) || {}, { authorization: "Bearer " + ADMIN_TOKEN });
+  if (opts && opts.body !== undefined && !headers["content-type"] && !headers["Content-Type"]) {
+    headers["content-type"] = "application/json";
+  }
+  const res = await fetch(url, Object.assign({}, opts, { headers }));
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "Request failed");
   return data;
+}
+
+async function exportCsv() {
+  try {
+    const res = await fetch("/api/export.csv", { headers: { authorization: "Bearer " + ADMIN_TOKEN } });
+    if (!res.ok) throw new Error("Export failed");
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "orin-clients.csv";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (err) { alert(err.message); }
 }
 
 async function refreshAll() {
@@ -917,16 +937,48 @@ function sendJson(res, status, data) {
 }
 
 function startServer(adminDir, port) {
+  const sessionToken = crypto.randomBytes(24).toString("hex");
+  const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  const allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
   const server = http.createServer(async (req, res) => {
+    const hostHeader = String(req.headers.host || "").toLowerCase();
+    if (!allowedHosts.has(hostHeader)) {
+      return sendJson(res, 403, { error: "Forbidden host" });
+    }
     const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
     const pathname = url.pathname;
     const method = req.method || "GET";
 
     try {
       if (method === "GET" && pathname === "/") {
+        const html = renderAdminHtml().replace("let allClients = [];", `const ADMIN_TOKEN = ${JSON.stringify(sessionToken)};\nlet allClients = [];`);
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-        res.end(renderAdminHtml());
+        res.end(html);
         return;
+      }
+      if (pathname.startsWith("/api/")) {
+        const origin = req.headers.origin;
+        if (origin && !allowedOrigins.has(String(origin).toLowerCase())) {
+          return sendJson(res, 403, { error: "Forbidden origin" });
+        }
+        const sfs = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+        if (sfs && sfs !== "same-origin" && sfs !== "none") {
+          return sendJson(res, 403, { error: "Cross-site request blocked" });
+        }
+        const auth = String(req.headers.authorization || "");
+        const expected = `Bearer ${sessionToken}`;
+        const aBuf = Buffer.from(auth, "utf8");
+        const eBuf = Buffer.from(expected, "utf8");
+        if (aBuf.length !== eBuf.length || !crypto.timingSafeEqual(aBuf, eBuf)) {
+          return sendJson(res, 401, { error: "Unauthorized" });
+        }
+        if (method === "POST") {
+          const ct = String(req.headers["content-type"] || "").toLowerCase();
+          const len = Number(req.headers["content-length"] || 0);
+          if (len > 0 && !ct.startsWith("application/json")) {
+            return sendJson(res, 415, { error: "Content-Type must be application/json" });
+          }
+        }
       }
       if (method === "GET" && pathname === "/api/status") {
         return sendJson(res, 200, getKeyStatus(adminDir));

@@ -121,10 +121,14 @@ export function isOutboundTool(name: string, summary?: string): boolean {
   if (AGENTS_X_READS.test(resolved)) return false;
   const tokens = actionTokens(resolved);
   if (tokens.length === 0) return false;
-  if (isReadOnlyTool(resolved)) return false;
-  if (tokens.some((token) => SEND_VERBS.has(token))) return true;
-  if (tokens.includes("DRAFT")) return false;
-  return tokens.some((token) => CREATE_VERBS.has(token)) && tokens.some((token) => SENT_NOUNS.has(token));
+  const hasSend = (list: readonly string[]) =>
+    list.some((token) => SEND_VERBS.has(token)) ||
+    (!list.includes("DRAFT") && list.some((token) => CREATE_VERBS.has(token)) && list.some((token) => SENT_NOUNS.has(token)));
+  if (isReadOnlyTool(resolved)) {
+    const andIdx = tokens.indexOf("AND");
+    return andIdx !== -1 && hasSend(tokens.slice(andIdx + 1));
+  }
+  return hasSend(tokens);
 }
 
 /** The stored shape, or null when the value is not one. Fields other than `policy` are dropped. */
@@ -169,7 +173,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  * explicit unrestricted approval, never an inferred app or send count.
  * Search, schema lookup, and connection management run no app tools. */
 export function connectorCallsIn(name: string, args: unknown): ConnectorCall[] {
-  if (name === "COMPOSIO_MULTI_EXECUTE_TOOL") {
+  const bare = name.replace(/^mcp(?:__|_)(?:composio|own_apps)(?:__|_)/i, "");
+  if (bare === "COMPOSIO_MULTI_EXECUTE_TOOL") {
     const tools = isRecord(args) && Array.isArray(args.tools) ? args.tools
       : isRecord(args) && typeof args.tool_slug === "string" ? [args] : [];
     if (!tools.length) return [{ slug: "COMPOSIO_PROXY_EXECUTE", arguments: args }];
@@ -186,13 +191,13 @@ export function connectorCallsIn(name: string, args: unknown): ConnectorCall[] {
     }
     return calls;
   }
-  if (name === "COMPOSIO_REMOTE_WORKBENCH" || name === "COMPOSIO_REMOTE_BASH_TOOL") {
+  if (bare === "COMPOSIO_REMOTE_WORKBENCH" || bare === "COMPOSIO_REMOTE_BASH_TOOL") {
     // Arbitrary code can compute tool names and repeat calls. Its app and
     // outbound count cannot be inferred from literals in the source.
     return [{ slug: "COMPOSIO_PROXY_EXECUTE", arguments: args }];
   }
-  if (["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS", "COMPOSIO_MANAGE_CONNECTIONS", "COMPOSIO_WAIT_FOR_CONNECTIONS"].includes(name)) return [];
-  if (name.startsWith("COMPOSIO_")) return [{ slug: "COMPOSIO_PROXY_EXECUTE", arguments: args }];
+  if (["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS", "COMPOSIO_MANAGE_CONNECTIONS", "COMPOSIO_WAIT_FOR_CONNECTIONS"].includes(bare)) return [];
+  if (bare.startsWith("COMPOSIO_")) return [{ slug: "COMPOSIO_PROXY_EXECUTE", arguments: args }];
   return [{ slug: name, ...(args !== undefined ? { arguments: args } : {}) }];
 }
 

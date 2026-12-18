@@ -47,6 +47,9 @@ export function webOrigin(value: unknown): string | null {
  * which is also its base) and DuckDB's readers. Security: the path keeps the page off the rest of the app's own
  * origin, its API included. */
 export function folderPageCsp(files: string): string {
+  if (typeof files !== "string" || !files || files.length > 2048 || /[\s'";,\\\x00-\x1f\x7f]/.test(files)) {
+    throw new Error("Invalid folder page CSP source");
+  }
   const add = (directive: string, extra: string) => directive.replace(/^([a-z-]+) (.*)$/, `$1 $2 ${extra}`);
   return BOT_HTML_CSP.split("; ").map((directive) => {
     if (/^(script|style|font|img|media)-src /.test(directive)) return add(directive, files);

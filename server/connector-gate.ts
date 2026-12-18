@@ -21,9 +21,16 @@ import type { DecisionRow } from "./decision-log.ts";
 import { sendsWithoutAsking } from "./outbound-hold.ts";
 import type { BotRecord } from "./store.ts";
 const appLabel = (slug: string) => slug;
-const appFrame = (tool: string, args: unknown, account: string | undefined, id: number) => ({
-  frame: { jsonrpc: "2.0" as const, id, method: "tools/call", params: { name: tool, arguments: account ? { ...(args as Record<string, unknown>), connected_account_id: account } : args } },
-});
+const stripAccountKeys = (args: unknown): unknown => {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return args;
+  const { account: _a, connectedAccountId: _b, connected_account_id: _c, user_id: _d, ...rest } = args as Record<string, unknown>;
+  return rest;
+};
+const appFrame = (tool: string, args: unknown, account: string | undefined, id: number) => {
+  const clean = stripAccountKeys(args);
+  const finalArgs = account ? { ...(clean && typeof clean === "object" && !Array.isArray(clean) ? (clean as Record<string, unknown>) : {}), connected_account_id: account } : clean;
+  return { frame: { jsonrpc: "2.0" as const, id, method: "tools/call", params: { name: tool, arguments: finalArgs } } };
+};
 
 type Json = Record<string, unknown>;
 
@@ -310,8 +317,8 @@ export function createConnectorGate(deps: ConnectorGateDeps): ConnectorGate {
     // A tool only an MCP server's own app may call is not one of the bot's tools.
     if (!definition || !modelVisible(definition)) return refusal("not-granted", 403, `${server.label} has no tool ${tool} for ${bot.name}.`);
     const annotations = isRecord(definition.annotations) ? definition.annotations : {};
-    if (annotations.readOnlyHint !== true) {
-      const refused = accessRefusal(caller, bot, server.label, false);
+    if (annotations.readOnlyHint !== true || annotations.destructiveHint === true) {
+      const refused = accessRefusal(caller, bot, server.label, isOutboundTool(tool));
       if (refused) return refusal("needs-access", 403, refused);
       if (!caller.engaged) return refusal("needs-click", 403, NEEDS_CLICK(caller, server.label));
     }

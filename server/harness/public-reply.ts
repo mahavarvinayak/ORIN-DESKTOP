@@ -11,8 +11,17 @@ export function savedReplyText(text: string, botId?: string): string {
 }
 
 export function publicReplyEvent(event: RuntimeEvent, speakerId?: string, botId?: string): RuntimeEvent {
-  if (event.type.startsWith("subagent.")) return redactSecrets(event) as RuntimeEvent;
-  if (event.type === "item.completed" && event.itemType === "assistant_text") return { ...event, text: savedReplyText(event.text, botId) };
-  if (event.type === "content.delta" && event.streamKind === "assistant_text" && speakerId) return { ...event, botId: speakerId };
+  if (event.type.startsWith("subagent.")) return redactSecrets(event, 0, botId) as RuntimeEvent;
+  if (event.type === "item.completed") {
+    if (event.itemType === "assistant_text") return { ...event, text: savedReplyText(event.text, botId) };
+    return redactSecrets(event, 0, botId) as RuntimeEvent;
+  }
+  if (event.type === "content.delta") {
+    const scrubbed = redactSecrets(event, 0, botId) as typeof event;
+    return event.streamKind === "assistant_text" && speakerId ? { ...scrubbed, botId: speakerId } : scrubbed;
+  }
+  if (event.type === "request.opened" || event.type.includes("reasoning") || event.type.includes("delta")) {
+    return redactSecrets(event, 0, botId) as RuntimeEvent;
+  }
   return event;
 }

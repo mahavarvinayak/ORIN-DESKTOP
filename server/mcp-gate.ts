@@ -391,15 +391,20 @@ function dispatchLinkedInCall(
 }
 
 function fromClient(line: string) {
+  const guarded = Boolean(scope || linkedinGuardEnabled || appOnly.size > 0 || observer);
   let message: Json | undefined;
   if (line.trim()) {
+    let wasArray = false;
     try {
       const parsed: unknown = JSON.parse(line);
-      if (isRecord(parsed)) message = parsed;
+      if (Array.isArray(parsed)) wasArray = true;
+      else if (isRecord(parsed)) message = parsed;
     } catch {
-      if (scope) return rejectRequest(null, -32700, "Invalid JSON-RPC frame");
+      if (guarded) return rejectRequest(null, -32700, "Invalid JSON-RPC frame");
     }
-    if (scope && (!message || message.jsonrpc !== "2.0")) return rejectRequest(message?.id, -32600, "Invalid JSON-RPC frame");
+    if (wasArray || (guarded && (!message || message.jsonrpc !== "2.0"))) {
+      return rejectRequest(message?.id ?? null, -32600, "Invalid JSON-RPC frame");
+    }
   }
   const id = requestKey(message?.id);
   const params = isRecord(message?.params) ? message.params : undefined;

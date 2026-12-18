@@ -177,6 +177,7 @@ export async function withDirectoryLock<T>(
     const token = `${process.pid}:${randomUUID()}`;
     const deadline = Date.now() + timeoutMs;
 
+    let enoentRetries = 0;
     for (;;) {
       ownedLockTokens.add(token);
       try {
@@ -186,7 +187,10 @@ export async function withDirectoryLock<T>(
         ownedLockTokens.delete(token);
         const code = (error as NodeJS.ErrnoException).code;
         if (code === "ENOENT") {
+          enoentRetries += 1;
+          if (enoentRetries > 50 || Date.now() >= deadline) throw error;
           await mkdir(resolvedDir, { recursive: true, mode: 0o700 });
+          await sleep(10);
           continue;
         }
         if (code === "EEXIST") {
@@ -507,7 +511,7 @@ export async function prepareResumeStore(
           if (!existsSync(join(dir, "agents.ndjson"))) throw renameError;
         }
       } finally {
-        rmSync(stagingDir, { recursive: true, force: true });
+        try { rmSync(stagingDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch {}
       }
       doc = await readOrCorrupt(() => isolated.agents.get({ agentId }));
     }

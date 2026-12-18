@@ -62,6 +62,8 @@ export function threadApproval(thread: ApprovalFields, bot: ApprovalFields): App
 }
 
 export function approvalModeWidens(from: ApprovalMode, to: ApprovalMode): boolean {
+  if (from === to || to === "ask") return false;
+  if (from === "custom" || to === "custom") return true;
   return APPROVAL_RANK[to] > APPROVAL_RANK[from];
 }
 

@@ -156,7 +156,10 @@ export const GROK_BUILD_SUPPORT: AcpSupport = {
   // The model changes inside a live session (session/set_model), so it does not start another process.
   spawnContractArgs: (config, turn) => grokBuildSpawnArgs(config, { ...turn, model: undefined }, GROK_BUILD_SUPPORT.models),
   transformEnv: (env) => {
-    for (const name of ["GROK_BUILD_API_KEY", "CURSOR_API_KEY", "CURSOR_AUTH_TOKEN"]) delete env[name];
+    const drop = new Set(["GROK_BUILD_API_KEY", "CURSOR_API_KEY", "CURSOR_AUTH_TOKEN"]);
+    for (const key of Object.keys(env)) {
+      if (drop.has(key.toUpperCase())) delete env[key];
+    }
   },
   resolveModels: async (_env, _config, instanceId) => {
     const current = credentials(instanceId)?.current();
@@ -247,7 +250,10 @@ export const GrokBuildDriver: ProviderDriver<AcpConfig> = {
       environment: () => {
         ensurePrivateDirectory(directory);
         const env: Record<string, string | undefined> = { ...process.env, ...input.environment, ORIN_GROK_BUILD_DIR: directory };
-        for (const name of ["GROK_BUILD_API_KEY", "CURSOR_API_KEY", "CURSOR_AUTH_TOKEN"]) delete env[name];
+        const drop = new Set(["GROK_BUILD_API_KEY", "CURSOR_API_KEY", "CURSOR_AUTH_TOKEN"]);
+        for (const key of Object.keys(env)) {
+          if (drop.has(key.toUpperCase())) delete env[key];
+        }
         return env;
       },
       onAuthenticated: async () => { await base.refreshModels?.(); },

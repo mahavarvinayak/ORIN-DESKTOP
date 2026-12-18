@@ -1,3 +1,5 @@
+import { basename } from "node:path";
+import { checkUploadPaths } from "./browser/cdp/files.ts";
 import { killCliTree, spawnCli } from "./procs.ts";
 import { scrubHeldSecrets } from "../shared/redact.ts";
 import { DEFAULT_BROWSER_RESULT_BUDGET, describePageChange, OBSERVE_PAGE_SCRIPT, parsePageState, aroundBrowserRefusal, scrubBrowserResult, shapeBrowserToolResult, slimBrowserToolList, stripHarnessOwnedArguments, verifiedBrowserNavigation, type PageState } from "./browser-tool-shape.ts";
@@ -485,6 +487,8 @@ export class BrowserRuntime {
 
   /** Work that outlasts the budget goes on, so its outcome is unknown: the call counts as lost until the engine answers again. */
   private async withinBudget(session: string, method: "tools/list" | "tools/call", call: string, work: Promise<unknown>, deadline: number): Promise<unknown> {
+    // Prevent late rejections after timeout from becoming fatal unhandled rejections in Node 24.
+    work.catch(() => undefined);
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<typeof LATE>((resolve) => { timer = setTimeout(() => resolve(LATE), Math.max(0, deadline - Date.now())); timer.unref(); });
     let outcome: unknown;
@@ -663,6 +667,24 @@ export class BrowserRuntime {
     const action = tool.name.replace("agent_browser_", "");
     const given = args && typeof args === "object" ? args as Record<string, unknown> : {};
     const fields = Object.keys(tool.inputSchema.properties).filter((field) => field in given);
+    if (tool.name === BROWSER_UPLOAD_TOOL) {
+      const files = given.files;
+      if (!Array.isArray(files) || files.length === 0 || files.length > 10 || files.some((f) => typeof f !== "string")) {
+        return { isError: true, content: [{ type: "text", text: "Upload requires 1 to 10 file paths." }] };
+      }
+      const blockedBase = /^(?:admin-token\.txt|browser-engine-key|license\.key|config\.json|crm\.sqlite(?:-(?:wal|shm))?)$/i;
+      for (const f of files) {
+        const b = basename(f).toLowerCase();
+        if (blockedBase.test(b) || b.endsWith(".enc") || b.endsWith(".sqlite")) {
+          return { isError: true, content: [{ type: "text", text: `Uploading protected ORIN state file is not allowed: ${f}` }] };
+        }
+      }
+      try {
+        checkUploadPaths(files);
+      } catch (error) {
+        return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
+      }
+    }
     const command = Object.fromEntries([["action", action], ...fields.map((field) => [field, given[field]])]);
     try {
       const answer = this.relayCommand ? await this.relayCommand(spec, session, command, timeoutMs) : null;

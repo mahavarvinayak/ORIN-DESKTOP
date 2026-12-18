@@ -10,12 +10,18 @@ const require = createRequire(import.meta.url);
 
 export const UPDATES_DISABLED_MESSAGE = "Automatic updates aren't enabled in this build";
 
+function isLoopbackHost(hostname) {
+  const host = String(hostname ?? "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
 export function normalizeFeedUrl(raw) {
   const trimmed = String(raw ?? "").trim();
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    const allowed = parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname));
+    if (!allowed) return null;
     if (parsed.username || parsed.password) return null;
     const cleanPath = parsed.pathname.replace(/\/+$/, "");
     return `${parsed.origin}${cleanPath}`;

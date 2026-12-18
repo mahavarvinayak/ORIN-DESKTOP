@@ -2,8 +2,11 @@
 // (uploadFiles), Copyright 2026 T3 Tools Inc., used under the MIT License
 // (third_party/t3-code/LICENSE).
 
-import { statSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
+
+import { outsideFileRefused } from "../../outside-file-guard.ts";
+import { inSecretFolder } from "../../secret-folder.ts";
 
 import type { CdpSession, Params } from "./connection.ts";
 import { DriverError } from "./errors.ts";
@@ -21,9 +24,32 @@ export interface OpenFileChooser {
 
 export function checkUploadPaths(paths: readonly string[]): void {
   for (const path of paths) {
+    if (typeof path !== "string" || !path || path.includes("\0")) {
+      throw new DriverError("refused", "Invalid upload path.");
+    }
+    if (path.startsWith("\\\\") || path.startsWith("//")) {
+      throw new DriverError("refused", `UNC and extended device paths cannot be uploaded: ${path}`);
+    }
     if (!isAbsolute(path)) throw new DriverError("refused", `Upload paths must be absolute: ${path}`);
+    if (inSecretFolder(path) || outsideFileRefused(path)) {
+      throw new DriverError("refused", `Uploading protected files is not allowed: ${path}`);
+    }
+    let real: string;
+    try {
+      const link = lstatSync(path);
+      if (link.isSymbolicLink()) {
+        real = realpathSync.native(path);
+      } else {
+        real = realpathSync.native(path);
+      }
+    } catch {
+      throw new DriverError("not-found", `There is no file at ${path}.`);
+    }
+    if (inSecretFolder(real) || outsideFileRefused(real)) {
+      throw new DriverError("refused", `Uploading protected files is not allowed: ${path}`);
+    }
     let file: ReturnType<typeof statSync>;
-    try { file = statSync(path); } catch { throw new DriverError("not-found", `There is no file at ${path}.`); }
+    try { file = statSync(real); } catch { throw new DriverError("not-found", `There is no file at ${path}.`); }
     if (!file.isFile()) throw new DriverError("refused", `${path} is not a file.`);
   }
 }

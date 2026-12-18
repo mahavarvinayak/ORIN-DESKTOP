@@ -418,7 +418,7 @@ export class PaneEndpoint implements CdpTransport {
     }
     if (method === "Page.enable") this.#setUpPane(tab.tab);
     if (method === "Page.navigate" || method === "Page.reload") await this.#prime(tab.tab);
-    return this.#channel.command(tab.tab, method, unattached(method, params));
+    return this.#channel.command(tab.tab, method, unattached(method, unrenamed(method, params)));
   }
 
   /**

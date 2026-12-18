@@ -1,6 +1,7 @@
 // OpenCode's model discovery probe: an `opencode acp` in its own folder, opened just long enough to list the models.
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { devNull } from "node:os";
 import { join } from "node:path";
 
 import { writeFileAtomic } from "../../atomic.ts";
@@ -62,13 +63,13 @@ export function catalogFromOpenCodeSession(result: unknown): { options: ModelCat
 /** Security: the folder is the boxed probe's to write, and HOME may be a boxed bot's, so git reads no config but the
  * fresh repository's own, and none that runs a program. */
 function runGit(directory: string, args: string[]): Promise<void> {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith("GIT_")));
   return new Promise((resolveRun, rejectRun) => {
     execFile("git", [
       "-c", "user.name=ORIN", "-c", "user.email=model-discovery@orin.invalid",
       "-c", "commit.gpgsign=false", "-c", `core.hooksPath=${join(directory, ".git", "no-hooks")}`, "-c", "core.fsmonitor=false",
       ...args,
-    ], { cwd: directory, env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, timeout: 10_000, windowsHide: true }, (error) => {
+    ], { cwd: directory, env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" }, timeout: 10_000, windowsHide: true }, (error) => {
       if (error) rejectRun(error);
       else resolveRun();
     });
@@ -207,12 +208,19 @@ export async function probeOpenCodeSession(
       timeoutMs,
     );
     timer.unref?.();
+    child.stdin.on("error", () => undefined);
     child.on("error", (error) => finish(error));
     child.on("close", (code) => finish(new Error(`OpenCode exited ${code} while listing its models`)));
     child.stderr.resume();
     child.stdout.setEncoding("utf8");
+    const MAX_STDOUT_BUFFER = 8 * 1024 * 1024;
     child.stdout.on("data", (chunk: string) => {
       buffer += chunk;
+      if (buffer.length > MAX_STDOUT_BUFFER) {
+        buffer = "";
+        finish(new Error("OpenCode stdout exceeded buffer limit"));
+        return;
+      }
       let newline: number;
       while ((newline = buffer.indexOf("\n")) !== -1) {
         const line = buffer.slice(0, newline);
@@ -278,9 +286,9 @@ export async function probeOpenCodeSession(
     })().then(
       (result) => {
         listed = result;
-        return cleanUp().then(() => finish(null, result));
+        return cleanUp().catch(() => undefined).then(() => finish(null, result));
       },
-      (error: Error) => cleanUp().then(() => finish(error)),
+      (error: Error) => cleanUp().catch(() => undefined).then(() => finish(error)),
     );
   });
 }

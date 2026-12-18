@@ -2,7 +2,7 @@
 // which cut the user agent at "(KHTML,", so the identity flags ride a generated launcher instead: a shell script that execs
 // Chrome (same process, same pid), or on Windows a batch file, which Rust's Command runs through cmd.exe.
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
@@ -77,7 +77,7 @@ function unquoted(value: string): string {
 export function launcherScript(settings: LauncherSettings, platform: NodeJS.Platform = process.platform): string {
   const flags = launcherFlags(settings, platform);
   if (platform === "win32") {
-    return ["@echo off", `${batchQuote(settings.chrome)} %* ${flags.map(batchQuote).join(" ")}`, ""].join("\r\n");
+    return ["@echo off", "setlocal DisableDelayedExpansion", `${batchQuote(settings.chrome)} %* ${flags.map(batchQuote).join(" ")}`, ""].join("\r\n");
   }
   // $headless holds one word without spaces or patterns, so it is expanded unquoted: nothing at all when Chrome has a window.
   const chrome = `${shellQuote(settings.chrome)} "$@" ${flags.map(shellQuote).join(" ")} $headless`;
@@ -153,6 +153,7 @@ public static class ChromeLauncher {
       if (passed.Length == 0) return 0;
       string folder = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
       string[] lines = File.ReadAllLines(Path.Combine(folder, "${WINDOWS_LAUNCHER_ARGUMENTS}"), Encoding.UTF8);
+      if (lines.Length == 0 || string.IsNullOrWhiteSpace(lines[0])) return 1;
       StringBuilder arguments = new StringBuilder(passed);
       for (int index = 1; index < lines.Length; index++) {
         string flag = lines[index];
@@ -189,14 +190,16 @@ export function windowsLauncherArguments(settings: LauncherSettings): string {
 export async function buildWindowsLauncher(path: string, runCommand: Run = run): Promise<void> {
   if (existsSync(path)) return;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const built = join(dirname(path), `building-${process.pid}-${basename(path)}`);
+  const built = join(dirname(path), `building-${process.pid}-${randomBytes(4).toString("hex")}-${basename(path)}`);
   try {
     const powershell = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     await runCommand(powershell, ["-NoProfile", "-NonInteractive", "-Command", BUILD_WINDOWS_LAUNCHER], 60_000, { ORIN_LAUNCHER_SOURCE: WINDOWS_LAUNCHER, ORIN_LAUNCHER_PATH: built });
     await runCommand(built, [], 15_000);
-    if (!existsSync(path)) renameSync(built, path);
+    if (!existsSync(path)) {
+      try { renameSync(built, path); } catch (err) { if (!existsSync(path)) throw err; }
+    }
   } finally {
-    rmSync(built, { force: true });
+    try { rmSync(built, { force: true }); } catch {}
   }
 }
 

@@ -97,11 +97,9 @@ export function connectorCallFromFrame(payload: unknown): ConnectorCall {
   if (name === COMPOSIO_MULTI_EXECUTE_TOOL) {
     return multiExecuteCall(name, (params as { arguments?: unknown }).arguments);
   }
-  if (name.startsWith("COMPOSIO_")) return { kind: "passthrough" };
-  // Per-service connection cards keep their card flow in any spelling.
-  if (name.endsWith("_MANAGE_CONNECTIONS") || name.endsWith("_WAIT_FOR_CONNECTIONS")) {
-    return { kind: "passthrough" };
-  }
+  const SAFE_META = new Set(["COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS", "COMPOSIO_MANAGE_CONNECTIONS", "COMPOSIO_WAIT_FOR_CONNECTIONS"]);
+  if (SAFE_META.has(name)) return { kind: "passthrough" };
+  if (name.startsWith("COMPOSIO_")) return { kind: "tools", invoked: name, names: [name] };
   if (!CONNECTOR_TOOL_NAME_PATTERN.test(name)) {
     return { kind: "unrecognized", invoked: name, reason: "the tool name is not a Composio tool name" };
   }

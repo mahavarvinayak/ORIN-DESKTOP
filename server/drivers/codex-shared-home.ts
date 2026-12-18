@@ -19,18 +19,19 @@ const PRIVATE = new Set(["auth.json", "auth.lock", "models_cache.json"]);
 const CHATS = new Set(["sessions", "archived_sessions", "sqlite", "shell_snapshots", "thread-writer-locks", "history.jsonl",
   "session_index.jsonl", "session_index.jsonl.lock", ".sqlite-maintenance.lock"]);
 /** Codex's databases (state_5.sqlite holds the chat list) sit in the home unless config.toml moves them. */
-const DATABASE = /\.sqlite$/;
+const DATABASE = /\.sqlite$/i;
 /** The person's own instructions, which Codex adds to every turn (codex-cli 0.169.0; `project_doc_max_bytes` limits only project files). */
-const USER_INSTRUCTIONS = new Set(["AGENTS.md", "AGENTS.override.md"]);
+const USER_INSTRUCTIONS = new Set(["agents.md", "agents.override.md"]);
 /** Kept per home. */
-const LOCAL = new Set(["log", "memories", "tmp", ".DS_Store"]);
+const LOCAL = new Set(["log", "memories", "tmp", ".ds_store"]);
 /** Locks that guard shared state: a home's own copy gives way to the shared one once no lock in it is held. */
 const RUNTIME_LOCKS = new Set(["mcp-oauth-locks"]);
 /** What Codex writes into a folder by itself and rebuilds: a folder holding nothing else gives way to a link. */
-const REBUILT = new Set([".system", ".DS_Store"]);
+const REBUILT = new Set([".system", ".ds_store"]);
 // SQLite opens a database through its link and keeps -wal and -shm beside the real file; a journal linked on its own
 // would pair one home's journal with the other home's database.
-const SQLITE_JOURNAL = /-(?:wal|shm|journal)$/;
+const SQLITE_JOURNAL = /-(?:wal|shm|journal)$/i;
+const foldName = (name: string) => (process.platform === "win32" ? name.toLowerCase() : name.toLowerCase());
 
 const noted = new Set<string>();
 function note(path: string, message: string): void {
@@ -47,10 +48,10 @@ function inside(parent: string, child: string): boolean {
 /** A real entry the home made itself that holds nothing of its own, or only locks no one holds any more. */
 function givesWay(path: string, name: string): boolean {
   const stats = lstatSync(path);
-  if (!stats.isDirectory()) return RUNTIME_LOCKS.has(name);
+  if (!stats.isDirectory()) return RUNTIME_LOCKS.has(foldName(name));
   const names = readdirSync(path);
-  if (RUNTIME_LOCKS.has(name)) return !names.some(entry => entry.endsWith(".lock") && entry !== ".coordination.lock");
-  return names.every(entry => REBUILT.has(entry));
+  if (RUNTIME_LOCKS.has(foldName(name))) return !names.some(entry => entry.toLowerCase().endsWith(".lock") && entry.toLowerCase() !== ".coordination.lock");
+  return names.every(entry => REBUILT.has(foldName(entry)));
 }
 
 /** Links one entry; false when the home keeps a real one of its own. */
@@ -70,7 +71,7 @@ function linkEntry(target: string, link: string, name: string): boolean {
     symlinkSync(target, link, process.platform === "win32" ? (folder ? "junction" : "file") : undefined);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "EPERM" && process.platform === "win32" && !folder) {
+    if (code === "EPERM" && process.platform === "win32" && !folder && !PRIVATE.has(name.toLowerCase())) {
       try {
         linkSync(target, link);
         return true;
@@ -95,8 +96,10 @@ export function linkSharedCodexHome(sharedHome: string | null, mausHome: string,
   mkdirSync(mausHome, { recursive: true, mode: 0o700 });
   if (!isAbsolute(mausHome)) return false;
   const own = resolve(mausHome);
-  const apart = (name: string) => CHATS.has(name) || DATABASE.test(name) || (login === "own" && PRIVATE.has(name))
-    || USER_INSTRUCTIONS.has(name);
+  const apart = (name: string) => {
+    const low = foldName(name);
+    return CHATS.has(low) || DATABASE.test(low) || (login === "own" && PRIVATE.has(low)) || USER_INSTRUCTIONS.has(low);
+  };
   // A link from before chats were kept apart goes, even when sharing fails below, so no new chat is written through it;
   // the person's own files behind it stay as they are.
   for (const name of readdirSync(own)) {
@@ -117,7 +120,7 @@ export function linkSharedCodexHome(sharedHome: string | null, mausHome: string,
   }
   const kept: string[] = [];
   for (const name of new Set([...SHARED_FOLDERS, ...names])) {
-    if (apart(name) || LOCAL.has(name) || SQLITE_JOURNAL.test(name)) continue;
+    if (apart(name) || LOCAL.has(foldName(name)) || SQLITE_JOURNAL.test(name)) continue;
     try {
       if (!linkEntry(join(shared, name), join(own, name), name)) kept.push(name);
     } catch (error) {

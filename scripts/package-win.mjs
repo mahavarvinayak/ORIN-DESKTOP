@@ -17,8 +17,10 @@ function validUpdateUrl(raw) {
   } catch {
     throw new Error(`Invalid ORIN_UPDATE_URL: "${trimmed}"`);
   }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`ORIN_UPDATE_URL must use http or https (got ${parsed.protocol})`);
+  const host = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const loopback = host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) {
+    throw new Error(`ORIN_UPDATE_URL must use https (http is allowed only on loopback; got ${parsed.protocol})`);
   }
   if (parsed.username || parsed.password) {
     throw new Error("ORIN_UPDATE_URL must not contain credentials.");

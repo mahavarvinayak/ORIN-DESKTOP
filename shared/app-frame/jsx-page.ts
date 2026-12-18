@@ -162,7 +162,7 @@ export const JSX_RUNTIME_SOURCE = `(function (env) {
     return {
       __esModule: true, Chart: Chart, useTheme: useTheme,
       send: function (text) { return bridge() ? bridge().send(text) : Promise.resolve(); },
-      open: function (url) { if (bridge()) return bridge().open(url); win.open(url, "_blank", "noopener"); return Promise.resolve(); },
+      open: function (url) { if (bridge()) return bridge().open(url); try { var p = new URL(String(url), win.location && win.location.href); if (p.protocol === "http:" || p.protocol === "https:") win.open(p.href, "_blank", "noopener,noreferrer"); } catch (e) {} return Promise.resolve(); },
       setContext: function (text) { return bridge() ? bridge().setContext(text) : Promise.resolve(); },
       data: { query: function (sql, params) { return bridge() ? bridge().data.query(sql, params) : unpublished(); } },
       state: {

@@ -27,6 +27,7 @@ const WORD = /[ \t]*(?:'([^']*)'|"([^"$`\\!]*)"|([\w./~+@%:,=-]+))(?=[ \t]|$)/y;
 
 function words(command: string): string[] | null {
   if (/[\0\r\n]/.test(command)) return null;
+  if (process.platform === "win32" && /[&|><^;()%`!']/.test(command)) return null;
   const text = command.trim(), out: string[] = [];
   for (let index = 0; index < text.length;) {
     WORD.lastIndex = index;
