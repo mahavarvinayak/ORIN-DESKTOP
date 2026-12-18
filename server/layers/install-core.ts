@@ -122,7 +122,7 @@ export async function installCoreLayer(options: CoreInstallOptions): Promise<Cor
             version: pkg.version ?? pin.pythonVersion,
             directory: venvDir,
             runtime: runtimeRecord,
-            engines: { ...(state.installed?.engines ?? {}), [pkg.engine]: installedAt },
+            engines: { ...state.installed?.engines, [pkg.engine]: installedAt },
           },
         }));
       }
@@ -192,7 +192,7 @@ export async function installCoreLayer(options: CoreInstallOptions): Promise<Cor
         directory: venvDir,
         runtime: runtimeRecord,
         engines: {
-          ...(previous?.engines ?? {}),
+          ...previous?.engines,
           ...Object.fromEntries(pin.packages.map((pkg) => [pkg.engine, at])),
         },
       },
@@ -210,7 +210,7 @@ export async function installCoreLayer(options: CoreInstallOptions): Promise<Cor
         version: pkg.version ?? pin.pythonVersion,
         directory: venvDir,
         runtime: runtimeRecord,
-        engines: { ...(state.installed?.engines ?? {}), [pkg.engine]: at },
+        engines: { ...state.installed?.engines, [pkg.engine]: at },
       },
     }));
   }

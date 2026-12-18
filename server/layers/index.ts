@@ -333,7 +333,7 @@ function createHostLifecycle(
           installedAt: at,
           version: layer.manifest.version,
           directory: join(dataDir, "skills", id),
-          engines: { ...(state.installed?.engines ?? {}), [id]: at },
+          engines: { ...state.installed?.engines, [id]: at },
         },
       }));
       onSkillsChanged?.();
@@ -721,7 +721,14 @@ export function getLayers(): LayersHost {
   if (layersHost) return layersHost;
   const roots = layerRoots();
   const discovered = discoverLayers(roots.bundled, roots.installed);
-  const registry = createLayerRegistry(discovered.layers);
+  const registry = createLayerRegistry();
+  for (const layer of discovered.layers) {
+    try {
+      registry.add(layer);
+    } catch (err) {
+      console.warn(`layers: skipping ${layer.manifest.id}:`, err instanceof Error ? err.message : String(err));
+    }
+  }
   const store = createLayerStateStore();
   const skillPacks = createSkillPackStore({ dataDir: DATA_DIR });
   const provisioner = createProvisioner({ executor: createProcessExecutor(), store });

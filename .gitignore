@@ -45,3 +45,6 @@ deploy/podman/.env
 deploy/podman/.env.*
 !deploy/podman/.env.example
 /.env
+
+# Stray Windows PowerShell cache
+/Microsoft/

@@ -36,6 +36,17 @@ import { folderPageCsp } from "../../shared/app-frame/csp.ts";
 import { redactSecretsInText } from "../../shared/redact.ts";
 import { ownerPageId } from "../lib/app-links.ts";
 import { visibleMessages } from "../state/snapshot-navigation.ts";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { pathToFileURL } from "node:url";
+import { transformSync } from "esbuild";
+import { CrmScheduler } from "../../server/crm/scheduler.ts";
+import { createComposioSender } from "../../server/crm/senders.ts";
+import type { SendRequest } from "../../server/crm/send.ts";
+import { EMAIL_FILE, EMAIL_KEY_FILE, EmailStore, type EmailAccount } from "../../server/email/store.ts";
+import { readBody } from "../../server/harness/http.ts";
+import { superviseChild, type ChildHandle } from "../../server/layers/installer.ts";
+import { cloudBrokerEmailRelayReply, orinCloudBrokerUrl } from "../../server/orin-cloud-broker.ts";
 
 const ROOT = resolve(import.meta.dirname, "..", "..");
 const HTTP = "http" + ":" + "//";
@@ -532,5 +543,237 @@ describe("Phase E4: link origin guard and transcript cycle safety", () => {
     ] as unknown as Parameters<typeof visibleMessages>[0]["messages"];
     const out = visibleMessages({ messages, activeLeafId: "m2" });
     expect(out.map((m) => m.id)).toEqual(["m1", "m2"]);
+  });
+});
+
+describe("Phase E5: pre-deploy wind-up fixes", () => {
+  const sampleAccount = (): EmailAccount => ({
+    address: `user@${EX_HOST}`,
+    username: `user@${EX_HOST}`,
+    password: "secret",
+    imap: { host: EX_HOST, port: 993, secure: true },
+    connectedAt: 1_700_000_000_000,
+  });
+
+  it("refuses to overwrite a corrupt email-key file", () => {
+    const dir = makeTempDir("orin-email-key-");
+    const keyPath = join(dir, EMAIL_KEY_FILE);
+    writeFileSync(keyPath, "not-a-valid-hex-key\n", "utf8");
+    const store = new EmailStore(dir);
+    expect(() => store.put(sampleAccount())).toThrow(/Invalid email encryption key/i);
+    expect(readFileSync(keyPath, "utf8")).toBe("not-a-valid-hex-key\n");
+    expect(existsSync(join(dir, EMAIL_FILE))).toBe(false);
+  });
+
+  it("refuses to overwrite an unreadable email store and preserves normal read/write", () => {
+    const dir = makeTempDir("orin-email-store-");
+    const storePath = join(dir, EMAIL_FILE);
+    const keyPath = join(dir, EMAIL_KEY_FILE);
+    writeFileSync(keyPath, "a".repeat(64) + "\n", "utf8");
+    writeFileSync(storePath, Buffer.from("corrupt-ciphertext"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const store = new EmailStore(dir);
+      expect(store.list()).toEqual([]);
+      expect(() => store.put(sampleAccount())).toThrow(/Refusing to overwrite/i);
+      expect(readFileSync(storePath, "utf8")).toBe("corrupt-ciphertext");
+    } finally {
+      warn.mockRestore();
+    }
+
+    const cleanDir = makeTempDir("orin-email-clean-");
+    const clean = new EmailStore(cleanDir);
+    clean.put(sampleAccount());
+    expect(new EmailStore(cleanDir).list()).toHaveLength(1);
+  });
+
+  it("resolves superviseChild after killGraceMs even if killTree throws and close never fires", async () => {
+    const child: ChildHandle = {
+      pid: 12345,
+      kill: () => true,
+      onClose: () => {},
+      onError: () => {},
+      onStdout: () => {},
+      onStderr: () => {},
+    };
+    const outcome = await superviseChild(child, {
+      timeoutMs: 15,
+      killGraceMs: 20,
+      killTree: () => {
+        throw new Error("kill-failed");
+      },
+    });
+    expect(outcome.timedOut).toBe(true);
+    expect(outcome.code).toBe(-1);
+    expect(outcome.stderr).toContain("kill-failed");
+  });
+
+  it("settles the caps reservation when sendMessage throws during CrmScheduler.tick", async () => {
+    const { db, repositories } = makeCrmDb();
+    const ts = "2026-12-18T10:00:00.000Z";
+    db.prepare(
+      "INSERT INTO messages (id, channel, direction, status, created_at) VALUES ('m-throw', 'EMAIL', 'OUT', 'APPROVED', ?)",
+    ).run(ts);
+    db.prepare(
+      "INSERT INTO outbox (message_id, state, idempotency_key, provider, created_at, updated_at) VALUES ('m-throw', 'QUEUED', 'k-throw', 'smtp', ?, ?)",
+    ).run(ts, ts);
+    const reservation = { id: "res-1" };
+    const settle = vi.fn();
+    const throwingOutbox = new Proxy(
+      {},
+      {
+        get: () => () => {
+          throw new Error("outbox-boom");
+        },
+      },
+    );
+    const sched = new CrmScheduler({
+      db,
+      send: {
+        outbox: throwingOutbox as never,
+        messages: repositories.messages,
+        activities: repositories.activities,
+        senders: { smtp: { send: vi.fn() } },
+        now: () => new Date(ts),
+      },
+      caps: {
+        config: () => ({ dailyCap: 10, dripMinMinutes: 0, dripMaxMinutes: 0, workday: null, timezone: "UTC" }),
+        reserve: () => ({ ok: true, reservation }),
+        settle,
+      } as never,
+    });
+    await expect(sched.tick(new Date(ts))).rejects.toThrow("outbox-boom");
+    expect(settle).toHaveBeenCalledTimes(1);
+    expect(settle).toHaveBeenCalledWith(reservation);
+  });
+
+  it("restricts orinCloudBrokerUrl to https or loopback http without credentials", () => {
+    expect(orinCloudBrokerUrl({ ORIN_CLOUD_BROKER_URL: `${HTTPS}${EX_HOST}/api/` })).toBe(`${HTTPS}${EX_HOST}/api`);
+    expect(orinCloudBrokerUrl({ ORIN_CLOUD_BROKER_URL: `${HTTP}localhost:8787` })).toBe(`${HTTP}localhost:8787`);
+    expect(orinCloudBrokerUrl({ ORIN_CLOUD_BROKER_URL: `${HTTP}127.0.0.1:8787` })).toBe(`${HTTP}127.0.0.1:8787`);
+    expect(orinCloudBrokerUrl({ ORIN_CLOUD_BROKER_URL: `${HTTP}[::1]:8787` })).toBe(`${HTTP}[::1]:8787`);
+    expect(orinCloudBrokerUrl({ ORIN_CLOUD_BROKER_URL: `${HTTP}${OTHER_HOST}` })).toBeNull();
+    expect(orinCloudBrokerUrl({ ORIN_CLOUD_BROKER_URL: `${HTTPS}user:pass@${EX_HOST}` })).toBeNull();
+  });
+
+  it("rejects readBody when the request is aborted or closes incomplete", async () => {
+    const req1 = Object.assign(new EventEmitter(), { complete: false }) as unknown as IncomingMessage;
+    const p1 = readBody(req1);
+    req1.emit("aborted");
+    await expect(p1).rejects.toMatchObject({ status: 400 });
+
+    const req2 = Object.assign(new EventEmitter(), { complete: false }) as unknown as IncomingMessage;
+    const p2 = readBody(req2);
+    req2.emit("close");
+    await expect(p2).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("maps cloudBrokerEmailRelayReply through createComposioSender accurately", async () => {
+    const req: SendRequest = {
+      messageId: "m1",
+      opportunityId: null,
+      personId: null,
+      idempotencyKey: "idem-1",
+      provider: "composio",
+      subject: "Hi",
+      body: "Body",
+    } as SendRequest;
+    const run = (res: Parameters<typeof cloudBrokerEmailRelayReply>[1]) =>
+      createComposioSender({
+        relay: async (payload) => {
+          const id = payload && typeof payload === "object" && !Array.isArray(payload) ? payload.id : null;
+          return cloudBrokerEmailRelayReply(id, res);
+        },
+        recheck: () => {},
+        call: () => ({ name: "GMAIL_SEND_EMAIL", arguments: {} }),
+        providerMsgId: (_r, body) => {
+          const r = body && typeof body === "object" && !Array.isArray(body) ? body.result : null;
+          return r && typeof r === "object" && !Array.isArray(r) && typeof r.id === "string" ? r.id : null;
+        },
+      }).send(req);
+
+    await expect(run({ status: 200, ok: true, resultType: "completed", data: { id: "gm_1" } })).resolves.toEqual({
+      outcome: "accepted",
+      providerMsgId: "gm_1",
+    });
+    await expect(run({ status: 200, ok: true, resultType: "completed", data: {} })).resolves.toMatchObject({
+      outcome: "unknown",
+    });
+    await expect(run({ status: 200, ok: false, resultType: "failed", error: "Bad recipient" })).resolves.toEqual({
+      outcome: "rejected",
+      error: "Bad recipient",
+    });
+    await expect(run({ status: 403, ok: false, error: "License required" })).resolves.toEqual({
+      outcome: "rejected",
+      error: "License required",
+    });
+    await expect(run({ status: 503, ok: false, error: "Down" })).rejects.toThrow();
+    await expect(run({ status: 200, ok: false, resultType: "pending" })).rejects.toThrow();
+  });
+
+  it("enforces auth, tool allowlist, and size limit on worker POST /composio/execute", async () => {
+    const src = readFileSync(join(ROOT, "cloudflare-worker", "src", "index.ts"), "utf8");
+    const compiled = transformSync(src, { loader: "ts", format: "esm" }).code;
+    const dir = makeTempDir("orin-worker-");
+    const modPath = join(dir, "worker.mjs");
+    writeFileSync(modPath, compiled, "utf8");
+    const worker = (await import(pathToFileURL(modPath).href)).default as {
+      fetch: (req: Request, env: Record<string, unknown>) => Promise<Response>;
+    };
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const pubB64 = (publicKey.export({ type: "spki", format: "der" }) as Buffer).toString("base64");
+    const payloadB64 = Buffer.from(JSON.stringify({ v: 1, sub: "test" })).toString("base64url");
+    const sigB64 = sign(null, Buffer.from(`ORIN1.${payloadB64}`), privateKey).toString("base64url");
+    const license = `ORIN1.${payloadB64}.${sigB64}`;
+    const env = {
+      COMPOSIO_API_KEY: "test-key",
+      ORIN_LICENSE_PUBLIC_KEY: pubB64,
+      ORIN_ADMIN_TOKEN: "adm",
+      ORIN_LICENSES: { get: async () => null },
+    };
+    const url = `${HTTPS}${EX_HOST}/composio/execute`;
+
+    const noAuth = await worker.fetch(new Request(url, { method: "POST", body: "{}" }), env);
+    expect(noAuth.status).toBe(403);
+
+    const blocked = await worker.fetch(
+      new Request(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-orin-license": license },
+        body: JSON.stringify({ toolSlug: "LINKEDIN_SEND_MESSAGE", arguments: {} }),
+      }),
+      env,
+    );
+    expect(blocked.status).toBe(403);
+
+    const tooBig = await worker.fetch(
+      new Request(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-orin-license": license },
+        body: "x".repeat(257 * 1024),
+      }),
+      env,
+    );
+    expect(tooBig.status).toBe(413);
+
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ session_id: "sess_1" }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ result_type: "completed", data: { id: "gm_42" }, log_id: "l1" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const ok = await worker.fetch(
+        new Request(url, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-orin-license": license },
+          body: JSON.stringify({ toolSlug: "GMAIL_SEND_EMAIL", arguments: { recipient_email: `to@${EX_HOST}`, subject: "S", body: "B" } }),
+        }),
+        env,
+      );
+      expect(ok.status).toBe(200);
+      expect(await ok.json()).toEqual({ ok: true, result_type: "completed", data: { id: "gm_42" }, log_id: "l1" });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

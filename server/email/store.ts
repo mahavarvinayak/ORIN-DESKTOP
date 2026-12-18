@@ -2,7 +2,7 @@
 // rest encrypted on a desktop and on a Cloud home alike. No route, card, bot or log ever gets a password back; the box
 // hides the data folder, so no bot's shell can open these files.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
@@ -58,6 +58,7 @@ export class EmailStore {
   private readonly file: string;
   private readonly keyFile: string;
   private cache: StoreFile | null = null;
+  private unreadable = false;
   private unreadableWarned = false;
 
   constructor(dataDir: string) {
@@ -69,34 +70,58 @@ export class EmailStore {
     try {
       const existing = readFileSync(this.keyFile, "utf8").trim();
       if (/^[0-9a-f]{64}$/u.test(existing)) return existing;
-    } catch {}
+      throw new Error(`Invalid email encryption key in ${this.keyFile}`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== "ENOENT") {
+        if (!create) return null;
+        throw error;
+      }
+    }
     if (!create) return null;
     const key = randomBytes(32).toString("hex");
     mkdirSync(join(this.keyFile, ".."), { recursive: true });
-    writeFileAtomic(this.keyFile, `${key}\n`, { mode: 0o600 });
-    return key;
+    try {
+      writeFileSync(this.keyFile, `${key}\n`, { mode: 0o600, flag: "wx" });
+      return key;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === "EEXIST") {
+        const existing = readFileSync(this.keyFile, "utf8").trim();
+        if (/^[0-9a-f]{64}$/u.test(existing)) return existing;
+        throw new Error(`Invalid email encryption key in ${this.keyFile}`);
+      }
+      throw error;
+    }
   }
 
   private read(): StoreFile {
     if (this.cache) return this.cache;
-    let data = EMPTY;
     if (existsSync(this.file)) {
       const key = this.key(false);
       try {
         if (!key) throw new Error("missing key");
         const parsed = fileSchema.parse(JSON.parse(decryptBrowserState(readFileSync(this.file), key)));
-        data = { ...parsed, accounts: parsed.accounts.map(withoutReadOnlyProblem) };
+        const data = { ...parsed, accounts: parsed.accounts.map(withoutReadOnlyProblem) };
+        this.unreadable = false;
+        this.cache = data;
+        return data;
       } catch {
-        // Never log an unreadable file's contents.
-        if (!this.unreadableWarned) console.warn("Email: the saved mailboxes could not be opened; connect them again");
+        // Never log an unreadable file's contents, and never cache EMPTY as healthy or overwrite saved mailboxes.
+        this.unreadable = true;
+        if (!this.unreadableWarned) console.warn("Email: the saved mailboxes could not be opened; repair or remove the corrupt store before saving");
         this.unreadableWarned = true;
+        return EMPTY;
       }
     }
-    this.cache = data;
-    return data;
+    this.unreadable = false;
+    this.cache = EMPTY;
+    return EMPTY;
   }
 
   private write(accounts: EmailAccount[]): void {
+    if (!this.cache && existsSync(this.file)) this.read();
+    if (this.unreadable) {
+      throw new Error("Refusing to overwrite unreadable email store; repair or remove the existing store and key first.");
+    }
     const parsed = fileSchema.parse({ version: 1, accounts });
     const key = this.key(true)!;
     mkdirSync(join(this.file, ".."), { recursive: true });

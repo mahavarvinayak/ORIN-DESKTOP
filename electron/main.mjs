@@ -626,6 +626,10 @@ app.whenReady().then(async () => {
     orinHomeDir,
     stopServer,
     onQuitting: () => { quitting = true; },
+    onInstallFailed: () => {
+      quitting = false;
+      if (!serverProc) spawnOrinServer();
+    },
     log: (msg) => appendLog("main", msg),
   });
   installMenu();
@@ -655,8 +659,17 @@ app.whenReady().then(async () => {
     return;
   }
 
-  const targetUrl = await resolveUiUrl();
-  await mainWindow.loadURL(targetUrl);
+  try {
+    const targetUrl = await resolveUiUrl();
+    await mainWindow.loadURL(targetUrl);
+  } catch (err) {
+    const detail = err instanceof Error ? err.stack || err.message : String(err);
+    appendLog("main", `Failed to load UI: ${detail}`);
+    dialog.showErrorBox("ORIN failed to load", `${err instanceof Error ? err.message : String(err)}\n\nLog file: ${startupLogFile()}`);
+    quitting = true;
+    app.quit();
+    return;
+  }
   if (app.isPackaged || process.env.ORIN_UPDATE_URL?.trim()) {
     updater?.startBackgroundCheck();
   }

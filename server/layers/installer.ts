@@ -40,6 +40,7 @@ export interface ChildHandle {
 export interface SuperviseOptions {
   timeoutMs: number;
   killTree: (child: ChildHandle) => void;
+  killGraceMs?: number;
 }
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -52,11 +53,13 @@ export function superviseChild(child: ChildHandle, options: SuperviseOptions): P
     let timedOut = false;
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
 
     const finish = (code: number | null, signal: NodeJS.Signals | null): void => {
       if (settled) return;
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
+      if (killTimer !== undefined) clearTimeout(killTimer);
       resolve({
         code: code ?? (timedOut ? -1 : 1),
         stdout,
@@ -80,7 +83,13 @@ export function superviseChild(child: ChildHandle, options: SuperviseOptions): P
 
     timer = setTimeout(() => {
       timedOut = true;
-      options.killTree(child);
+      try {
+        options.killTree(child);
+      } catch (error) {
+        stderr += error instanceof Error ? error.message : String(error);
+      }
+      killTimer = setTimeout(() => finish(null, null), options.killGraceMs ?? 5_000);
+      killTimer.unref?.();
     }, options.timeoutMs);
   });
 }

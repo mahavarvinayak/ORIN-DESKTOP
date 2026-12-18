@@ -190,8 +190,12 @@ export class CrmScheduler {
         break;
       }
 
-      const result = await sendMessage(candidate.messageId, sendDeps);
-      this.#deps.caps.settle(reserved.reservation);
+      let result: Awaited<ReturnType<typeof sendMessage>>;
+      try {
+        result = await sendMessage(candidate.messageId, sendDeps);
+      } finally {
+        this.#deps.caps.settle(reserved.reservation);
+      }
 
       switch (result.outcome) {
         case "SENT":

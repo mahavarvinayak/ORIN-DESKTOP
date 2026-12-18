@@ -112,6 +112,7 @@ function ConversationTaskPicker({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
   const dismissTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const finishingRename = useRef(false);
@@ -130,6 +131,7 @@ function ConversationTaskPicker({
     clearDismiss();
     setRenaming(null);
     setQuery("");
+    setActiveIndex(0);
     setOpen(false);
   };
 
@@ -161,6 +163,7 @@ function ConversationTaskPicker({
       }
       setRenaming(null);
       setQuery("");
+      setActiveIndex(0);
       return;
     }
     const onDown = (e: MouseEvent) => {
@@ -220,6 +223,7 @@ function ConversationTaskPicker({
     !attentionNeedle || entry.task.title.toLowerCase().includes(attentionNeedle) || attentionOwnerName(entry).toLowerCase().includes(attentionNeedle));
   const looking = query.trim();
   const results = [...attentionRows.map((entry) => ({ kind: "attention" as const, entry })), ...visible.map((task) => ({ kind: "task" as const, task }))];
+  const clampedIndex = results.length === 0 ? -1 : Math.min(activeIndex, results.length - 1);
 
   return (
     <div className="relative" ref={ref}>
@@ -258,7 +262,7 @@ function ConversationTaskPicker({
               <input
                 autoFocus
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => { setQuery(e.target.value); setActiveIndex(0); }}
                 onClick={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
                 onKeyDown={(e) => {
@@ -266,16 +270,28 @@ function ConversationTaskPicker({
                   if (e.key === "Escape") {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (looking) setQuery("");
+                    if (looking) { setQuery(""); setActiveIndex(0); }
                     else closeMenu();
+                    return;
+                  }
+                  if (e.key === "ArrowDown") {
+                    if (results.length === 0) return;
+                    e.preventDefault();
+                    setActiveIndex((i) => (i + 1) % results.length);
+                    return;
+                  }
+                  if (e.key === "ArrowUp") {
+                    if (results.length === 0) return;
+                    e.preventDefault();
+                    setActiveIndex((i) => (i - 1 + results.length) % results.length);
                     return;
                   }
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    const first = results[0];
-                    if (!first) return;
-                    if (first.kind === "attention") onAttentionJump?.(first.entry);
-                    else if (first.task.threadId !== threadId) onSwitch(first.task.threadId);
+                    const chosen = results[clampedIndex >= 0 ? clampedIndex : 0];
+                    if (!chosen) return;
+                    if (chosen.kind === "attention") onAttentionJump?.(chosen.entry);
+                    else if (chosen.task.threadId !== threadId) onSwitch(chosen.task.threadId);
                     closeMenu();
                   }
                 }}
@@ -296,13 +312,15 @@ function ConversationTaskPicker({
               </div>
             ) : visible.map((task, index) => {
               const active = task.threadId === threadId;
+              const highlighted = clampedIndex === attentionRows.length + index;
               const opener = threadByline(task);
               const heading = grouped?.find((group) => group.tasks[0]?.threadId === task.threadId)?.project;
               return (
                 <Fragment key={task.threadId}>
                 {bot?.projects?.length && heading ? <div className={cn("flex items-center gap-1.5 px-2 pb-1 pt-2 text-[12px] font-medium text-ink-secondary", index > 0 && "border-t border-hairline/30")}>{heading.id && <FolderIcon emoji={heading.emoji} size={12} />}{heading.name}</div> : null}
                 <div
-                  className={cn("group flex items-center gap-2 rounded-md px-2 py-1.5", active ? "bg-menu-active" : "hover:bg-menu-hover")}
+                  onMouseEnter={() => setActiveIndex(attentionRows.length + index)}
+                  className={cn("group flex items-center gap-2 rounded-md px-2 py-1.5", active ? "bg-menu-active" : highlighted ? "bg-menu-hover" : "hover:bg-menu-hover")}
                 >
                   <Check size={14} className={cn("shrink-0", active ? "text-accent" : "opacity-0")} />
                   {renaming === task.threadId ? (

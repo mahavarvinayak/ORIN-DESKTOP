@@ -10,6 +10,11 @@ declare const __ORIN_CLOUD_BROKER_URL__: string | undefined;
 
 const BROKER_TIMEOUT_MS = 10_000;
 
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "0:0:0:0:0:0:0:1" || /^127(?:\.\d{1,3}){3}$/.test(host);
+}
+
 export function orinCloudBrokerUrl(env: NodeJS.ProcessEnv = process.env): string | null {
   const fromEnv = env.ORIN_CLOUD_BROKER_URL?.trim();
   const fromBuild = typeof __ORIN_CLOUD_BROKER_URL__ === "string" ? __ORIN_CLOUD_BROKER_URL__.trim() : "";
@@ -17,7 +22,9 @@ export function orinCloudBrokerUrl(env: NodeJS.ProcessEnv = process.env): string
   if (!raw) return null;
   try {
     const parsed = new URL(raw);
+    if (parsed.username || parsed.password) return null;
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (parsed.protocol === "http:" && !isLoopbackHostname(parsed.hostname)) return null;
     return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, "");
   } catch {
     return null;
@@ -218,4 +225,117 @@ export async function removeEmailViaCloudBroker(
     return { status: res.status, removed: [], error: body?.error ?? `Cloud broker returned HTTP ${res.status}.` };
   }
   return { status: 200, removed: Array.isArray(body?.removed) ? body.removed : [] };
+}
+
+export interface BrokerExecuteResult {
+  status: number;
+  ok: boolean;
+  resultType?: string;
+  data?: unknown;
+  error?: string;
+  logId?: string;
+}
+
+const BROKER_EXECUTE_TIMEOUT_MS = 30_000;
+
+export async function executeEmailToolViaCloudBroker(
+  toolSlug: string,
+  args: Record<string, unknown>,
+  opts?: { account?: string; licenseKey?: string | null },
+): Promise<BrokerExecuteResult> {
+  const baseUrl = orinCloudBrokerUrl();
+  if (!baseUrl) return { status: 503, ok: false, error: "ORIN Cloud Broker URL is not configured." };
+  const key = opts?.licenseKey?.trim() || (await readActiveOrinLicenseKey());
+  if (!key) return { status: 403, ok: false, error: "Activate your ORIN license before sending OAuth email." };
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}/composio/execute`, {
+      method: "POST",
+      headers: await brokerHeaders(key, true),
+      body: JSON.stringify({
+        toolSlug: toolSlug.trim(),
+        arguments: args,
+        ...(opts?.account?.trim() ? { account: opts.account.trim() } : {}),
+      }),
+      signal: AbortSignal.timeout(BROKER_EXECUTE_TIMEOUT_MS),
+    });
+  } catch {
+    return { status: 503, ok: false, error: "Could not reach ORIN Cloud Broker." };
+  }
+  const body = (await res.json().catch(() => null)) as {
+    ok?: boolean;
+    result_type?: string;
+    data?: unknown;
+    error?: unknown;
+    message?: string;
+    log_id?: string;
+  } | null;
+  const errText =
+    typeof body?.error === "string" && body.error.trim()
+      ? body.error.trim()
+      : typeof body?.message === "string" && body.message.trim()
+        ? body.message.trim()
+        : undefined;
+  const resultType = typeof body?.result_type === "string" ? body.result_type : undefined;
+  const logId = typeof body?.log_id === "string" ? body.log_id : undefined;
+  if (!res.ok) {
+    return {
+      status: res.status,
+      ok: false,
+      ...(resultType ? { resultType } : {}),
+      error: errText ?? `Cloud broker returned HTTP ${res.status}.`,
+      ...(logId ? { logId } : {}),
+    };
+  }
+  const ok = body?.ok === true && resultType === "completed" && !errText;
+  return {
+    status: res.status,
+    ok,
+    ...(resultType ? { resultType } : {}),
+    ...(body && "data" in body ? { data: body.data } : {}),
+    ...(errText ? { error: errText } : {}),
+    ...(logId ? { logId } : {}),
+  };
+}
+
+/** Converts a cloud-broker /composio/execute result into a JSON-RPC RelayReply matching createComposioSender's contract. */
+export function cloudBrokerEmailRelayReply(
+  id: unknown,
+  result: BrokerExecuteResult,
+): { status: number; bytes: Uint8Array; contentType: string } {
+  const encode = (body: unknown) => new TextEncoder().encode(JSON.stringify(body));
+  if (result.status >= 500) {
+    return {
+      status: result.status,
+      bytes: encode({ jsonrpc: "2.0", id, error: { code: -32000, message: result.error ?? `Cloud broker returned HTTP ${result.status}.` } }),
+      contentType: "application/json",
+    };
+  }
+  if (result.ok) {
+    return {
+      status: 200,
+      bytes: encode({ jsonrpc: "2.0", id, result: result.data ?? null }),
+      contentType: "application/json",
+    };
+  }
+  if (result.status >= 400 || result.error || result.resultType === "failed") {
+    return {
+      status: 200,
+      bytes: encode({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32000, message: result.error ?? `Email send failed (${result.resultType ?? `HTTP ${result.status}`}).` },
+      }),
+      contentType: "application/json",
+    };
+  }
+  return {
+    status: 502,
+    bytes: encode({
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32000, message: `Ambiguous email send result (${result.resultType ?? "unknown"}).${result.logId ? ` (log ${result.logId})` : ""}` },
+    }),
+    contentType: "application/json",
+  };
 }

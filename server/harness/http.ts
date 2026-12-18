@@ -77,5 +77,9 @@ export function readBody(req: IncomingMessage, limit = 1_000_000): Promise<any> 
       }
     });
     req.on("error", (e) => fail(400, e instanceof Error ? e.message : String(e)));
+    req.on("aborted", () => fail(400, "request aborted"));
+    req.on("close", () => {
+      if (!req.complete) fail(400, "request aborted");
+    });
   });
 }

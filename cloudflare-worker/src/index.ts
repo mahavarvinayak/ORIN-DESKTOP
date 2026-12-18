@@ -52,6 +52,13 @@ const ALLOWED_EMAIL_TOOLKITS = new Set([
   "resend",
 ]);
 
+const ALLOWED_EMAIL_EXECUTE_TOOLS: Record<string, string> = {
+  GMAIL_SEND_EMAIL: "gmail",
+  OUTLOOK_OUTLOOK_SEND_EMAIL: "outlook",
+};
+
+const MAX_EXECUTE_BODY_BYTES = 256 * 1024;
+
 const COMPOSIO_API_BASE = "https://backend.composio.dev/api/v3";
 
 const CORS_HEADERS: Record<string, string> = {
@@ -348,6 +355,130 @@ export default {
           );
         }
         return jsonResponse({ ok: true, url: redirectUrl, redirectUrl, redirect_url: redirectUrl }, 200);
+      }
+
+      if (request.method === "POST" && path === "/composio/execute") {
+        const declaredLen = Number(request.headers.get("content-length") ?? "0");
+        if (Number.isFinite(declaredLen) && declaredLen > MAX_EXECUTE_BODY_BYTES) {
+          return jsonResponse({ ok: false, error: "Request body is too large." }, 413);
+        }
+        const rawText = await request.text();
+        if (new TextEncoder().encode(rawText).byteLength > MAX_EXECUTE_BODY_BYTES) {
+          return jsonResponse({ ok: false, error: "Request body is too large." }, 413);
+        }
+        let body: { toolSlug?: unknown; tool_slug?: unknown; arguments?: unknown; account?: unknown } | null = null;
+        try {
+          const parsed: unknown = JSON.parse(rawText);
+          if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return jsonResponse({ ok: false, error: "Request body must be a JSON object." }, 400);
+          }
+          body = parsed as { toolSlug?: unknown; tool_slug?: unknown; arguments?: unknown; account?: unknown };
+        } catch {
+          return jsonResponse({ ok: false, error: "Invalid JSON body." }, 400);
+        }
+        const toolSlugRaw = body.toolSlug ?? body.tool_slug;
+        const toolSlug = typeof toolSlugRaw === "string" ? toolSlugRaw.trim() : "";
+        const toolkit = Object.prototype.hasOwnProperty.call(ALLOWED_EMAIL_EXECUTE_TOOLS, toolSlug)
+          ? ALLOWED_EMAIL_EXECUTE_TOOLS[toolSlug]
+          : undefined;
+        if (!toolkit) {
+          return jsonResponse({ ok: false, error: `Tool "${toolSlug}" is not allowed on this broker.` }, 403);
+        }
+        if (body.arguments === null || typeof body.arguments !== "object" || Array.isArray(body.arguments)) {
+          return jsonResponse({ ok: false, error: "arguments must be a JSON object." }, 400);
+        }
+        let account: string | undefined;
+        if (body.account !== undefined && body.account !== "") {
+          if (typeof body.account !== "string" || body.account.trim().length > 320) {
+            return jsonResponse({ ok: false, error: "Invalid account selector." }, 400);
+          }
+          account = body.account.trim() || undefined;
+        }
+
+        let sessionRes: Response;
+        try {
+          sessionRes = await fetch(`${COMPOSIO_API_BASE}/tool_router/session`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-api-key": env.COMPOSIO_API_KEY,
+            },
+            body: JSON.stringify({
+              user_id: entityId,
+              toolkits: { enable: [toolkit] },
+              tools: { [toolkit]: { enable: [toolSlug] } },
+            }),
+          });
+        } catch {
+          return jsonResponse({ ok: false, error: "Could not reach Composio session service." }, 502);
+        }
+        const sessionData = (await sessionRes.json().catch(() => null)) as { session_id?: string; error?: unknown; message?: string } | null;
+        if (!sessionRes.ok || !sessionData?.session_id) {
+          return jsonResponse(
+            {
+              ok: false,
+              error: sessionData?.message ?? (typeof sessionData?.error === "string" ? sessionData.error : `Composio session failed (HTTP ${sessionRes.status})`),
+            },
+            sessionRes.ok ? 502 : sessionRes.status,
+          );
+        }
+
+        let execRes: Response;
+        try {
+          execRes = await fetch(`${COMPOSIO_API_BASE}/tool_router/session/${encodeURIComponent(sessionData.session_id)}/execute`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-api-key": env.COMPOSIO_API_KEY,
+            },
+            body: JSON.stringify({
+              tool_slug: toolSlug,
+              arguments: body.arguments,
+              ...(account ? { account } : {}),
+            }),
+          });
+        } catch {
+          return jsonResponse({ ok: false, error: "Composio execute request failed before returning a response." }, 502);
+        }
+        const execData = (await execRes.json().catch(() => null)) as {
+          result_type?: string;
+          data?: unknown;
+          error?: unknown;
+          message?: string;
+          log_id?: string;
+        } | null;
+        const formatError = (val: unknown): string | undefined => {
+          if (typeof val === "string" && val.trim()) return val.trim();
+          if (val && typeof val === "object") {
+            const msg = (val as { message?: unknown }).message;
+            if (typeof msg === "string" && msg.trim()) return msg.trim();
+            try { return JSON.stringify(val).slice(0, 500); } catch { return "Execution error."; }
+          }
+          return undefined;
+        };
+        const errorText = formatError(execData?.error) ?? (!execRes.ok ? formatError(execData?.message) : undefined);
+        if (!execRes.ok) {
+          return jsonResponse(
+            {
+              ok: false,
+              ...(typeof execData?.result_type === "string" ? { result_type: execData.result_type } : {}),
+              error: errorText ?? `Composio execute failed (HTTP ${execRes.status})`,
+              ...(typeof execData?.log_id === "string" ? { log_id: execData.log_id } : {}),
+            },
+            execRes.status,
+          );
+        }
+        const completed = execData?.result_type === "completed" && !errorText;
+        return jsonResponse(
+          {
+            ok: completed,
+            ...(typeof execData?.result_type === "string" ? { result_type: execData.result_type } : {}),
+            ...(execData && "data" in execData ? { data: execData.data } : {}),
+            ...(errorText ? { error: errorText } : {}),
+            ...(typeof execData?.log_id === "string" ? { log_id: execData.log_id } : {}),
+          },
+          200,
+        );
       }
 
       if (request.method === "GET" && path === "/composio/connected") {

@@ -2,7 +2,6 @@ const TOKEN = /^[0-9a-f]{64}$/;
 
 /** ORIN's connected-apps service (cloudflare/composio-broker): the packaged desktop app and a Cloud home use it. */
 export const DEFAULT_MANAGED_COMPOSIO_BROKER_URL = "";
-const EARLIER_MANAGED_COMPOSIO_BROKER_URLS = [];
 
 /** Security: a token goes only to the service that issued it; the service's own addresses are one service. */
 export function sameManagedComposioBroker(issuedBy, current) {

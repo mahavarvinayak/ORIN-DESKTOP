@@ -143,6 +143,9 @@ function db(): DatabaseSync {
   try {
     handle?.close();
   } catch {}
+  handle = null;
+  handlePath = null;
+  handleCheckedAt = 0;
   statements = new Map();
   handle = open(); attachmentNameIndex.reset();
   handlePath = file;
@@ -411,17 +414,16 @@ function importLegacy(threadId: string, legacyFile: string): ThreadRows {
     messages = ((raw as { messages?: Message[] }).messages ?? []) as Message[];
     activeLeafId = (raw as { activeLeafId?: string | null }).activeLeafId ?? null;
   }
-  const insert = prepared(UPSERT_MESSAGE);
-  db().exec("BEGIN");
-  try {
-    for (const message of messages) { const row = messageRow(threadId, message); insert.run(...row); attachmentNameIndex.written(threadId, message.id, row[6]); }
-    setActiveLeaf(threadId, activeLeafId);
-    db().exec("COMMIT");
-  } catch (error) {
-    attachmentNameIndex.reset();
-    db().exec("ROLLBACK");
-    throw error;
-  }
+  transaction((database) => {
+    const insert = preparedOn(database, UPSERT_MESSAGE);
+    try {
+      for (const message of messages) { const row = messageRow(threadId, message); insert.run(...row); attachmentNameIndex.written(threadId, message.id, row[6]); }
+      setActiveLeaf(threadId, activeLeafId);
+    } catch (error) {
+      attachmentNameIndex.reset();
+      throw error;
+    }
+  });
   try {
     renameSync(legacyFile, `${legacyFile}.imported`);
     try {

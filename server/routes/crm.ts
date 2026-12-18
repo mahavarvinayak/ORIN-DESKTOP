@@ -74,7 +74,7 @@ import { LINKEDIN_MCP_LAYER_ID, venvScriptPath } from "../layers/install-mcp.ts"
 import { LINKEDIN_MCP } from "../layers/pins.ts";
 import { createLayerStateStore } from "../layers/store.ts";
 import { listMcpServers } from "../mcp-registry.ts";
-import { authorizeEmailViaCloudBroker, listConnectedEmailViaCloudBroker, orinCloudBrokerUrl } from "../orin-cloud-broker.ts";
+import { authorizeEmailViaCloudBroker, cloudBrokerEmailRelayReply, executeEmailToolViaCloudBroker, listConnectedEmailViaCloudBroker, orinCloudBrokerUrl } from "../orin-cloud-broker.ts";
 import type { OutboundHold, OutboundHoldBot } from "../outbound-hold.ts";
 import type { OutboundRequestService } from "../outbound-requests.ts";
 import { ownerOrAdmin } from "../request-auth.ts";
@@ -533,7 +533,22 @@ function crmScheduler(_hosts: CrmRouteHosts = {}): CrmScheduler {
   const crm = getCrmService();
   const mailstore = new EmailStore(DATA_DIR);
   const composioSender: Sender = createComposioSender({
-    relay: (payload, beforeSend) => relayMcp(loadConfig(), payload, undefined, beforeSend),
+    relay: async (payload, beforeSend) => {
+      const cfg = loadConfig();
+      if (!connectedAppsConfigured(cfg) && Boolean(orinCloudBrokerUrl())) {
+        await beforeSend();
+        const obj = payload !== null && typeof payload === "object" && !Array.isArray(payload) ? payload : null;
+        const params = obj?.params !== null && typeof obj?.params === "object" && !Array.isArray(obj?.params) ? obj.params : null;
+        const toolSlug = typeof params?.name === "string" ? params.name : "";
+        const args = params?.arguments !== null && typeof params?.arguments === "object" && !Array.isArray(params?.arguments)
+          ? (params.arguments as Record<string, unknown>)
+          : {};
+        const account = crm.repositories.connections.get("mail")?.account?.trim() || undefined;
+        const res = await executeEmailToolViaCloudBroker(toolSlug, args, account ? { account } : undefined);
+        return cloudBrokerEmailRelayReply(obj?.id ?? null, res);
+      }
+      return relayMcp(cfg, payload, undefined, beforeSend);
+    },
     recheck: (request) => recheckSend(crm, request),
     call: (request) => {
       const to = recipientEmail(crm, request.personId);
@@ -573,7 +588,8 @@ function crmScheduler(_hosts: CrmRouteHosts = {}): CrmScheduler {
   const senders: Senders = {
     smtp: smtpSender,
     get composio(): Sender | undefined {
-      return connectedAppsConfigured(loadConfig()) ? composioSender : undefined;
+      const cfg = loadConfig();
+      return connectedAppsConfigured(cfg) || Boolean(orinCloudBrokerUrl()) ? composioSender : undefined;
     },
   };
   const TERMINAL_STAGES: ReadonlySet<OpportunityStage> = new Set(["SENT", "REPLIED", "BOUNCED", "ARCHIVED"]);

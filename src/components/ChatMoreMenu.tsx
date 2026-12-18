@@ -241,11 +241,10 @@ export function ChatMoreMenu({ bot, phoneHeader = false }: { bot: Bot; phoneHead
 export const EXPORT_ITEMS = ["copy", "download"];
 
 /** The Share button's items: Publish, then this conversation copied or downloaded. */
-const exportItems = (items: SidebarMenuItem[]): SidebarMenuItem[] => [
-  ...items.filter((item) => EXPORT_ITEMS.includes(item.key)).map((item, index) => ({
+const exportItems = (items: SidebarMenuItem[]): SidebarMenuItem[] =>
+  items.filter((item) => EXPORT_ITEMS.includes(item.key)).map((item, index) => ({
     ...item, heading: undefined, separatorBefore: index === 0, label: t(item.key === "copy" ? "chat.export.copyConversation" : "chat.export.downloadConversation"),
-  })),
-];
+  }));
 
 /** The ⋯ in a team bot's Share dialog: Publish, and this conversation copied or downloaded. */
 export function ExportMore({ bot }: { bot: Bot }) {

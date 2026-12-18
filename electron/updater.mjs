@@ -81,6 +81,7 @@ export function createDesktopUpdater({
   orinHomeDir,
   stopServer,
   onQuitting,
+  onInstallFailed = undefined,
   log = () => {},
   env = process.env,
   updaterModulePath,
@@ -253,6 +254,9 @@ export function createDesktopUpdater({
       stopServer?.();
       autoUpdater.quitAndInstall(false, true);
     } catch (err) {
+      try {
+        onInstallFailed?.();
+      } catch {}
       const classified = classifyUpdateError(err);
       emit({
         status: "error",

@@ -135,7 +135,7 @@ export async function installMcpLayer(options: McpInstallOptions): Promise<McpIn
           version: pin.package.version ?? pin.pythonVersion,
           directory: venvDir,
           runtime: { uv: runtime.uv, python: pin.pythonVersion, venv: pin.venv },
-          engines: { ...(state.installed?.engines ?? {}), [pin.package.engine]: installedAt },
+          engines: { ...state.installed?.engines, [pin.package.engine]: installedAt },
         },
       }));
     }

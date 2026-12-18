@@ -457,6 +457,10 @@ export function createThreadRoutes(deps: ThreadRouteDeps): RouteHandler {
           }
         });
         req.on("error", (e) => fail(400, e instanceof Error ? e.message : String(e)));
+        req.on("aborted", () => fail(400, "request aborted"));
+        req.on("close", () => {
+          if (!req.complete) fail(400, "request aborted");
+        });
       });
       deps.uploads.note(auth, basename(saved.path));
       return json(res, 201, saved);
