@@ -38,8 +38,8 @@ function request(kind: ConnectionKind, action: ConnectionAction): Promise<Connec
   return crmClient.connections.test(kind);
 }
 
-function optimisticStatus(action: ConnectionAction): ConnectionStatus | null {
-  if (action === "connect") return "connected";
+function optimisticStatus(kind: ConnectionKind, action: ConnectionAction): ConnectionStatus | null {
+  if (action === "connect") return kind === "linkedin" ? null : "connected";
   if (action === "disconnect") return "disconnected";
   return null;
 }
@@ -63,7 +63,7 @@ export function useConnectionActions({
 
   const run = useCallback(
     async (kind: ConnectionKind, action: ConnectionAction): Promise<ConnectResult | null> => {
-      const nextStatus = optimisticStatus(action);
+      const nextStatus = optimisticStatus(kind, action);
       const undo =
         nextStatus === null
           ? undefined

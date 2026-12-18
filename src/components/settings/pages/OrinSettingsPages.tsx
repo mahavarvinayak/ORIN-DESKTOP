@@ -69,7 +69,8 @@ export function OrinEmailLinkedInPage() {
   const [connecting, setConnecting] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState<string | null>(null);
   const [linkedinBusy, setLinkedinBusy] = useState<"connect" | "test" | "disconnect" | null>(null);
-  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [linkedinPending, setLinkedinPending] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; pending?: boolean; text: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -143,9 +144,33 @@ export function OrinEmailLinkedInPage() {
     }
   };
 
+  useEffect(() => {
+    if (!linkedinPending) return;
+    let ticks = 0;
+    const timer = window.setInterval(() => {
+      ticks += 1;
+      if (ticks > 100) {
+        setLinkedinPending(false);
+        window.clearInterval(timer);
+        return;
+      }
+      void crmClient.connections.list().then((rows) => {
+        const li = rows.find((c) => c.kind === "linkedin") ?? null;
+        setLinkedin(li);
+        if (li?.status === "connected") {
+          setLinkedinPending(false);
+          setStatusMsg({ ok: true, text: "LinkedIn session verified and connected." });
+          window.clearInterval(timer);
+        }
+      }).catch(() => {});
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [linkedinPending]);
+
   const handleLinkedinAction = async (action: "connect" | "test" | "disconnect") => {
     setLinkedinBusy(action);
     setStatusMsg(null);
+    if (action === "disconnect") setLinkedinPending(false);
     try {
       const res =
         action === "connect"
@@ -153,18 +178,29 @@ export function OrinEmailLinkedInPage() {
           : action === "test"
             ? await crmClient.connections.test("linkedin")
             : await crmClient.connections.disconnect("linkedin");
-      setStatusMsg({
-        ok: res.ok,
-        text: res.ok
-          ? action === "connect"
-            ? "LinkedIn connected."
-            : action === "test"
-              ? "LinkedIn session verified and ready."
-              : "LinkedIn disconnected."
-          : ("reason" in res && typeof res.reason === "string" ? res.reason : `LinkedIn ${action} failed.`),
-      });
+      if (res.pending) {
+        setLinkedinPending(true);
+        setStatusMsg({
+          ok: false,
+          pending: true,
+          text: res.reason || "A LinkedIn sign-in browser window is opening. Finish signing in there to connect.",
+        });
+      } else {
+        if (res.ok || action === "test") setLinkedinPending(false);
+        setStatusMsg({
+          ok: res.ok,
+          text: res.reason || (res.ok
+            ? action === "connect"
+              ? "LinkedIn connected."
+              : action === "test"
+                ? "LinkedIn session verified and ready."
+                : "LinkedIn disconnected."
+            : `LinkedIn ${action} failed.`),
+        });
+      }
       await load();
     } catch (e) {
+      setLinkedinPending(false);
       setStatusMsg({ ok: false, text: e instanceof Error ? e.message : `LinkedIn ${action} failed.` });
     } finally {
       setLinkedinBusy(null);
@@ -197,7 +233,9 @@ export function OrinEmailLinkedInPage() {
             "rounded-xl border px-3.5 py-2.5 text-[12.5px]",
             statusMsg.ok
               ? "border-success/30 bg-success/10 text-success"
-              : "border-danger/30 bg-danger/10 text-danger",
+              : statusMsg.pending
+                ? "border-warning/35 bg-warning/10 text-warning"
+                : "border-danger/30 bg-danger/10 text-danger",
           )}
         >
           {statusMsg.text}
@@ -290,8 +328,8 @@ export function OrinEmailLinkedInPage() {
         </SettingsRows>
       </SettingsGroup>
 
-      {/* 3. LinkedIn (Local MCP Session) */}
-      <SettingsGroup label="LinkedIn (Read-Only · Optional)" block="linkedin-mcp">
+      {/* 3. LinkedIn Connector (Local Session) */}
+      <SettingsGroup label="LinkedIn Connector (Read-Only)" block="linkedin-mcp">
         <SettingsRows>
           <SettingRow
             title="LinkedIn Account"
@@ -347,7 +385,7 @@ export function OrinEmailLinkedInPage() {
           </SettingRow>
         </SettingsRows>
         <div className="mt-3">
-          <LinkedInGuardCard compact />
+          <LinkedInGuardCard compact connected={liConnected} />
         </div>
       </SettingsGroup>
     </div>

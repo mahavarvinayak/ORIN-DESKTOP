@@ -172,6 +172,15 @@ export class ChatToolCalls {
         for (const field of ["name", "arguments"] as const) {
           if (omitted(fn[field])) continue;
           if (typeof fn[field] !== "string") throw new ChatProtocolError("provider returned invalid tool-call arguments or name");
+          if (field === "name" && streaming && call.function.name) {
+            const incoming = fn[field];
+            // Some OpenAI-compatible relays repeat the full name on every chunk or stream cumulative prefixes.
+            if (incoming === call.function.name) continue;
+            if (incoming.startsWith(call.function.name) && /^[A-Za-z0-9_-]{1,64}$/.test(incoming)) {
+              call.function.name = incoming;
+              continue;
+            }
+          }
           call.function[field] += fn[field];
           if (field === "arguments") this.argumentChars += fn[field].length;
         }
@@ -217,14 +226,26 @@ export class ChatToolCalls {
     if (reason !== null && reason !== "tool_calls" && reason !== "function_call" && reason !== "stop") {
       throw new ChatProtocolError("provider tool calls were truncated or malformed");
     }
+    const nonEmpty = calls.length > 1
+      ? calls.filter((call) => call.function.name.length > 0 || call.function.arguments.length > 0)
+      : calls;
+    const finalCalls = nonEmpty.length ? nonEmpty : calls;
     const ids = new Set<string>();
-    for (const call of calls) {
-      if (!call.id || ids.has(call.id) || !/^[A-Za-z0-9_-]{1,64}$/.test(call.function.name)) {
+    for (const [idx, call] of finalCalls.entries()) {
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(call.function.name)) {
         throw new ChatProtocolError("provider returned an incomplete or duplicate tool call");
+      }
+      if (!call.id) {
+        call.id = `call_${randomUUID().replaceAll("-", "")}`;
+      } else if (ids.has(call.id)) {
+        let suffix = idx + 1;
+        let candidate = `${call.id}_${suffix}`;
+        while (ids.has(candidate)) candidate = `${call.id}_${++suffix}`;
+        call.id = candidate;
       }
       ids.add(call.id);
     }
-    return calls;
+    return finalCalls;
   }
 }
 

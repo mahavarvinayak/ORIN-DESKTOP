@@ -39,6 +39,10 @@ export interface ConnectResult {
   ok: boolean;
   status: ConnectionStatus;
   needs: ConnectionNeed;
+  /** Optional plain-English explanation of the current state or failure. */
+  reason?: string;
+  /** True when an interactive sign-in window is open and awaiting completion. */
+  pending?: boolean;
 }
 
 export interface ConnectionPatch {

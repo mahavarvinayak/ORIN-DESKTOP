@@ -28,7 +28,7 @@ function needText(need: ConnectionNeed): string {
     case "oauth":
       return "Sign in with OAuth to finish connecting.";
     case "linkedin-mcp":
-      return "Enable a LinkedIn MCP server to connect LinkedIn.";
+      return "Enable LinkedIn Connector in Settings to connect LinkedIn.";
     default:
       return "The service is not available.";
   }
@@ -46,11 +46,12 @@ function actionNotice(actions: UseConnectionActionsResult): string | null {
   if (actions.error) return actions.error.message;
   const result = actions.result;
   if (result === null) return null;
+  if (result.pending && result.reason) return result.reason;
   if (actions.action === "test") {
-    return result.ok ? "Connection test passed." : `Connection test failed. ${needText(result.needs)}`;
+    return result.ok ? (result.reason || "Connection test passed.") : (result.reason || `Connection test failed. ${needText(result.needs)}`);
   }
   if (actions.action === "connect") {
-    return result.ok ? "Connected." : `Could not connect. ${needText(result.needs)}`;
+    return result.ok ? (result.reason || "Connected.") : (result.reason || `Could not connect. ${needText(result.needs)}`);
   }
   return result.ok ? "Disconnected." : "Could not disconnect.";
 }
@@ -97,7 +98,7 @@ function ConnectionCard({ connection, actions, mailOAuth }: ConnectionCardProps)
       <dl className="grid grid-cols-2 gap-2 text-[12px]">
         <div className="min-w-0">
           <dt className="text-ink-tertiary">Provider</dt>
-          <dd className="truncate text-ink-secondary">{connection.provider || "Not set"}</dd>
+          <dd className="truncate text-ink-secondary">{connection.provider === "mcp" || connection.provider === "linkedin-connector" ? "LinkedIn Connector" : (connection.provider || "Not set")}</dd>
         </div>
         <div className="min-w-0">
           <dt className="text-ink-tertiary">Last checked</dt>

@@ -129,7 +129,7 @@ export async function installMcpLayer(options: McpInstallOptions): Promise<McpIn
         ...state,
         version: pin.package.version ?? pin.pythonVersion,
         enabled: true,
-        lastHealth: { status: "ready", checkedAt: at },
+        lastHealth: { status: "ready", checkedAt: at, detail: "Installed — sign in from Settings → Connections to connect." },
         installed: {
           installedAt,
           version: pin.package.version ?? pin.pythonVersion,
@@ -203,7 +203,7 @@ export async function installMcpLayer(options: McpInstallOptions): Promise<McpIn
       ...state,
       version: pin.package.version ?? pin.pythonVersion,
       enabled: true,
-      lastHealth: { status: "ready", checkedAt: at },
+      lastHealth: { status: "ready", checkedAt: at, detail: "Installed — sign in from Settings → Connections to connect." },
       installed: {
         ...mcpRecord,
         engines: { ...state.installed?.engines, ...mcpRecord.engines },

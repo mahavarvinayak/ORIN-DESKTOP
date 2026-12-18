@@ -44,6 +44,7 @@ export interface LinkedInGuardStatus {
   readonly lastLiveAt: number;
   readonly cacheTtlDays: number;
   readonly pacingSeconds: readonly [number, number];
+  readonly connected?: boolean;
 }
 
 export type PrepareLinkedInReadResult =
@@ -65,6 +66,8 @@ export interface RecordLinkedInResultInput {
   readonly result?: unknown;
   readonly isError?: boolean;
   readonly rpcErrorMessage?: string;
+  /** Roll back the reserved daily live_count slot when a call errors before completing (default true). */
+  readonly rollbackOnError?: boolean;
   readonly now?: Date;
 }
 
@@ -80,13 +83,19 @@ const READ_PREFIX_RE =
   /^(?:linkedin[_-])?(?:get|list|search|read|fetch|find|view|lookup|check|describe|inspect|show|browse|status|ping|health|verify|close[_-]?session)(?:[_-]|$)/iu;
 
 const UTILITY_TOOL_RE =
-  /^(?:linkedin[_-])?(?:close[_-]?session|ping|health|status|check[_-]?session)$/iu;
+  /^(?:linkedin[_-])?(?:close[_-]?session|ping|health|status|check[_-]?session|get[_-]?session[_-]?status)$/iu;
 
 const ERROR_SIGNAL_RE =
   /status(?:\s*code)?[:=\s]+(?:429|999)|http[:/\s]+(?:429|999)|rate[\s_-]*limit|too many requests|checkpoint|security[\s_-]*(?:challenge|verification)|authwall|captcha|unusual[\s_-]*activity|temporarily[\s_-]*restricted|account[\s_-]*restricted|login[\s_-]*required|session[\s_-]*expired|please[\s_-]*log[\s_-]*in|sign[\s_-]*in[\s_-]*required|cookie[\s_-]*expired/iu;
 
 const STRICT_SIGNAL_RE =
   /checkpoint\/challenge|\/checkpoint(?:\/|$)|\/authwall(?:[/?#]|$)|security verification|too many requests|rate limit exceeded|temporarily restricted|account restricted|session expired|login required|sign in required|cookie expired/iu;
+
+const LONG_BODY_SIGNAL_RE =
+  /checkpoint\/challenge|\/checkpoint(?:\/|$)|\/authwall(?:[/?#]|$)/iu;
+
+const RATE_LIMIT_OR_BLOCK_RE =
+  /429|999|rate[\s_-]*limit|too many requests|checkpoint|restricted|captcha/iu;
 
 function stringField(obj: Record<string, unknown>, key: string): string {
   const value = obj[key];
@@ -376,6 +385,25 @@ export function resumeLinkedInGuard(db: DatabaseSync, now: Date = new Date()): L
   return buildStatus(db, state, timezone);
 }
 
+/** Releases a single previously reserved live_count slot (never below 0) after a failed/aborted call. */
+export function releaseLinkedInSlot(db: DatabaseSync, now: Date = new Date()): LinkedInGuardStatus {
+  ensureLinkedInGuardTables(db);
+  const timezone = resolveTimezone(db);
+  const dayKey = localDayKey(now, timezone);
+  const nowIso = now.toISOString();
+  const state = inImmediateTx(db, () => {
+    const current = readOrInitState(db, dayKey, nowIso);
+    const nextCount = Math.max(0, (Number(current.live_count) || 0) - 1);
+    db.prepare(
+      `UPDATE linkedin_guard_state
+          SET live_count = ?, updated_at = ?
+        WHERE id = 1 AND day_key = ?`,
+    ).run(nextCount, nowIso, dayKey);
+    return { ...current, live_count: nextCount };
+  });
+  return buildStatus(db, state, timezone);
+}
+
 export function pauseLinkedInGuard(db: DatabaseSync, reason: string, now: Date = new Date()): LinkedInGuardStatus {
   ensureLinkedInGuardTables(db);
   const timezone = resolveTimezone(db);
@@ -516,7 +544,8 @@ export function detectLinkedInChallenge(text: string, isError: boolean): string 
     const match = STRICT_SIGNAL_RE.exec(sample);
     return match ? `LinkedIn returned a protection/auth signal ("${match[0]}")` : null;
   }
-  return null;
+  const headMatch = LONG_BODY_SIGNAL_RE.exec(sample.slice(0, 1500));
+  return headMatch ? `LinkedIn returned a protection/auth signal ("${headMatch[0]}")` : null;
 }
 
 /**
@@ -534,9 +563,18 @@ export function recordLinkedInResult(
   const combinedText = [input.rpcErrorMessage ?? "", extractResultText(input.result)].filter(Boolean).join("\n");
   const signal = detectLinkedInChallenge(combinedText, hasError);
 
+  const shouldRollback = hasError && input.rollbackOnError !== false;
   if (signal !== null) {
+    if (shouldRollback && !RATE_LIMIT_OR_BLOCK_RE.test(signal)) {
+      releaseLinkedInSlot(db, now);
+    }
     pauseLinkedInGuard(db, signal, now);
     return { paused: true, reason: signal };
+  }
+
+  if (shouldRollback) {
+    releaseLinkedInSlot(db, now);
+    return { paused: false };
   }
 
   if (!hasError && input.cacheKey && input.result !== undefined) {

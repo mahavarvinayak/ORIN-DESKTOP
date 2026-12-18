@@ -50,6 +50,7 @@ import { exportCrmCsv, exportCrmTsv, exportLeadsCsv, exportLeadsTsv } from "../c
 import { importCrmCsv, importOptionsFrom, isImportObject } from "../crm/import.ts";
 import { runInboundSyncNow } from "../crm/inbound-loop.ts";
 import type { LinkedInMcpHost } from "../crm/linkedin-host.ts";
+import { createLiveLinkedInSessionDeps, isManagedLinkedInRowConnected, type LinkedInSessionDeps } from "../crm/linkedin-session.ts";
 import {
   LINKEDIN_MAX_DAILY_CAP,
   LINKEDIN_MIN_DAILY_CAP,
@@ -518,6 +519,8 @@ export interface CrmRouteHosts {
   readonly approval?: CrmApprovalHost;
   /** The connected-apps relay mail OAuth uses; tests pass a fake. */
   readonly mailOAuth?: MailOAuthDeps;
+  /** Live async session handler for the managed LinkedIn Connector. */
+  readonly linkedinSession?: LinkedInSessionDeps;
 }
 
 /**
@@ -831,13 +834,33 @@ const handleCrm = async (
   const crm = getCrmService();
   const { repositories } = crm;
 
+  const hasCustomLinkedInMcp = () =>
+    listMcpServers(loadConfig().mcpServers).some((server) => server.enabled !== false && /linkedin/iu.test(server.name));
+
   if (object === "connections") {
     if (id === undefined && action === undefined) {
-      if (method === "GET") return json(res, 200, listConnections(repositories.connections, probes));
+      if (method === "GET") {
+        const views = listConnections(repositories.connections, probes);
+        if (hosts.linkedinSession && !hasCustomLinkedInMcp()) {
+          const liRow = repositories.connections.get("linkedin");
+          const liView = views.find((v) => v.kind === "linkedin");
+          if (liView && liView.status === "connected" && !isManagedLinkedInRowConnected(liRow)) {
+            liView.status = "disconnected";
+            liView.meta = { ...liView.meta, note: "Sign in to connect LinkedIn." };
+          }
+        }
+        return json(res, 200, views);
+      }
     } else if (id !== undefined && action !== undefined) {
       if (method !== "POST") return json(res, 405, { error: "method not allowed" });
       const kind = connectionKind(id);
       if (kind === null) return json(res, 400, { error: "unknown connection" });
+      if (kind === "linkedin" && hosts.linkedinSession && !hasCustomLinkedInMcp()) {
+        if (action === "connect") return json(res, 200, await hosts.linkedinSession.connect(repositories.connections));
+        if (action === "disconnect") return json(res, 200, await hosts.linkedinSession.disconnect(repositories.connections));
+        if (action === "test") return json(res, 200, await hosts.linkedinSession.test(repositories.connections));
+        return json(res, 404, { error: "not found" });
+      }
       if (action === "connect") return json(res, 200, connectConnection(repositories.connections, kind, probes));
       if (action === "disconnect") return json(res, 200, disconnectConnection(repositories.connections, kind, probes));
       if (action === "test") return json(res, 200, testConnection(repositories.connections, kind, probes));
@@ -908,7 +931,15 @@ const handleCrm = async (
   if (object === "linkedin-guard") {
     if (action !== undefined) return json(res, 404, { error: "not found" });
     if (id === undefined) {
-      if (method === "GET") return json(res, 200, getLinkedInGuardStatus(crm.db));
+      if (method === "GET") {
+        const liRow = repositories.connections.get("linkedin");
+        const connected = probes.linkedinMcpAvailable() && (
+          hosts.linkedinSession && !hasCustomLinkedInMcp()
+            ? isManagedLinkedInRowConnected(liRow)
+            : liRow?.status === "connected"
+        );
+        return json(res, 200, { ...getLinkedInGuardStatus(crm.db), connected });
+      }
       if (method !== "PUT" && method !== "PATCH") return json(res, 405, { error: "method not allowed" });
       const parsed = await parseJsonObject(req, readBody);
       if (!parsed.ok) return json(res, parsed.status, { error: parsed.error });
@@ -1203,4 +1234,6 @@ export function createCrmRoutes(probes: ConnectionProbes, hosts: CrmRouteHosts =
   return (ctx) => handleCrm(ctx, probes, hosts);
 }
 
-export const crmRoutes: RouteHandler = createCrmRoutes(liveConnectionProbes());
+export const crmRoutes: RouteHandler = createCrmRoutes(liveConnectionProbes(), {
+  linkedinSession: createLiveLinkedInSessionDeps(),
+});

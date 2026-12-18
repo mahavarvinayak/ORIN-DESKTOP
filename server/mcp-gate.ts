@@ -28,6 +28,7 @@ import {
   openLinkedInGuardDb,
   prepareLinkedInRead,
   recordLinkedInResult,
+  releaseLinkedInSlot,
 } from "./linkedin-guard.ts";
 
 type Json = Record<string, unknown>;
@@ -292,10 +293,19 @@ const stopUpstream = (): Promise<void> => stopping ??= (async () => {
   await stopTree(tree, TREE_STOP_GRACE_MS);
   if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
 })();
+const releasePendingLinkedInSlots = () => {
+  if (!linkedinGuardDb) return;
+  for (const [key, entry] of pending.entries()) {
+    if (entry.kind === "call" && entry.linkedinCacheKey) {
+      pending.delete(key);
+      try { releaseLinkedInSlot(linkedinGuardDb); } catch {}
+    }
+  }
+};
 const closeGuardDb = () => {
   try { linkedinGuardDb?.close(); } catch {}
 };
-const leave = (code: number) => void stopUpstream().finally(() => { closeGuardDb(); process.exit(code); });
+const leave = (code: number) => void stopUpstream().finally(() => { releasePendingLinkedInSlots(); closeGuardDb(); process.exit(code); });
 process.on("SIGTERM", () => leave(0));
 process.on("SIGINT", () => leave(0));
 process.on("exit", () => {
@@ -310,6 +320,8 @@ process.on("exit", () => {
 
 child.on("error", (error) => {
   process.stderr.write(`mcp-gate(${NAME}): could not start ${resolved.command}: ${String(error)}\n`);
+  releasePendingLinkedInSlots();
+  closeGuardDb();
   front.ended();
   process.exit(1);
 });
@@ -383,10 +395,17 @@ function dispatchLinkedInCall(
   pending.set(id, { ...entry, linkedinCacheKey: prep.cacheKey });
   if (prep.waitMs > 0) {
     setTimeout(() => {
-      if (!stopping && child.stdin.writable) child.stdin.write(`${writeLine}\n`);
+      if (!stopping && child.stdin.writable) {
+        child.stdin.write(`${writeLine}\n`);
+      } else if (pending.delete(id) && linkedinGuardDb) {
+        try { releaseLinkedInSlot(linkedinGuardDb); } catch {}
+      }
     }, prep.waitMs);
-  } else {
+  } else if (child.stdin.writable) {
     child.stdin.write(`${writeLine}\n`);
+  } else if (pending.delete(id)) {
+    try { releaseLinkedInSlot(linkedinGuardDb); } catch {}
+    rejectRequest(rawId, -32603, "LinkedIn Connector is not accepting requests.");
   }
 }
 

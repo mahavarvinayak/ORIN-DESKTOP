@@ -183,6 +183,8 @@ export interface ConnectResult {
   ok: boolean;
   status: ConnectionStatus;
   needs: ConnectionNeed;
+  reason?: string;
+  pending?: boolean;
 }
 
 export const MAIL_OAUTH_TOOLKITS = ["gmail", "outlook"] as const;
@@ -237,6 +239,7 @@ export interface LinkedInGuardStatus {
   lastLiveAt: number;
   cacheTtlDays: number;
   pacingSeconds: readonly [number, number];
+  connected?: boolean;
 }
 
 export interface SettingDto {

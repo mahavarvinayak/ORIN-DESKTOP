@@ -9,6 +9,7 @@ type LinkedInPhase =
   | { kind: "loading" }
   | { kind: "disconnected"; needsMcp?: boolean; detail?: string }
   | { kind: "connecting" }
+  | { kind: "pending"; message: string }
   | { kind: "connected"; account?: string; detail?: string }
   | { kind: "error"; message: string };
 
@@ -26,11 +27,11 @@ export function LinkedInStep({ onNext, onSkip, onBack }: LinkedInStepProps) {
       const list = await crmClient.connections.list();
       const li: ConnectionView | undefined = list.find((c) => c.kind === "linkedin");
       if (!li) {
-        setPhase({ kind: "disconnected", detail: "LinkedIn MCP server is ready to connect." });
+        setPhase({ kind: "disconnected", detail: "LinkedIn Connector is ready. Click Connect LinkedIn to sign in." });
         return;
       }
       if (li.status === "connected") {
-        setPhase({ kind: "connected", account: li.account || "LinkedIn MCP Active" });
+        setPhase({ kind: "connected", account: li.account || "Local browser session" });
         return;
       }
       setPhase({
@@ -38,13 +39,13 @@ export function LinkedInStep({ onNext, onSkip, onBack }: LinkedInStepProps) {
         needsMcp: li.needs === "linkedin-mcp",
         detail:
           li.needs === "linkedin-mcp"
-            ? "LinkedIn MCP server is installing or needs sign-in. Click Connect to check and link it."
-            : "Not connected yet. Click Connect to link via ORIN LinkedIn MCP.",
+            ? "LinkedIn Connector is still installing. You can continue and connect it anytime from Connect Apps."
+            : "Not connected yet. Click Connect LinkedIn to open the local sign-in browser.",
       });
     } catch (err) {
       setPhase({
         kind: "error",
-        message: err instanceof Error ? err.message : "Could not check LinkedIn MCP status.",
+        message: err instanceof Error ? err.message : "Could not check LinkedIn Connector status.",
       });
     }
   }, []);
@@ -53,26 +54,48 @@ export function LinkedInStep({ onNext, onSkip, onBack }: LinkedInStepProps) {
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    if (phase.kind !== "pending") return;
+    const timer = window.setInterval(() => {
+      void crmClient.connections.list().then((list) => {
+        const li = list.find((c) => c.kind === "linkedin");
+        if (li?.status === "connected") {
+          setPhase({ kind: "connected", detail: "LinkedIn session verified and connected." });
+          window.clearInterval(timer);
+        }
+      }).catch(() => {});
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [phase.kind]);
+
   const connect = async () => {
     if (phase.kind === "connecting") return;
     setPhase({ kind: "connecting" });
     try {
       const result = await crmClient.connections.connect("linkedin");
       if (result.ok && result.status === "connected") {
-        setPhase({ kind: "connected", detail: "LinkedIn MCP connected and ready." });
+        setPhase({ kind: "connected", detail: result.reason || "LinkedIn connected and ready." });
+        return;
+      }
+      if (result.pending) {
+        setPhase({
+          kind: "pending",
+          message: result.reason || "A LinkedIn sign-in browser window is opening. Finish signing in there to connect.",
+        });
         return;
       }
       setPhase({
         kind: "error",
         message:
-          result.needs === "linkedin-mcp"
-            ? "LinkedIn MCP server is still finishing setup. You can continue and connect it anytime from Connect Apps."
-            : "LinkedIn MCP did not connect yet. Try again or continue and finish later.",
+          result.reason ||
+          (result.needs === "linkedin-mcp"
+            ? "LinkedIn Connector is still finishing setup. You can continue and connect it anytime from Connect Apps."
+            : "LinkedIn did not connect yet. Try again or continue and finish later."),
       });
     } catch (err) {
       setPhase({
         kind: "error",
-        message: err instanceof Error ? err.message : "Could not connect to LinkedIn MCP.",
+        message: err instanceof Error ? err.message : "Could not connect LinkedIn Connector.",
       });
     }
   };
@@ -82,14 +105,14 @@ export function LinkedInStep({ onNext, onSkip, onBack }: LinkedInStepProps) {
     try {
       const result = await crmClient.connections.test("linkedin");
       if (result.ok) {
-        setPhase({ kind: "connected", detail: "LinkedIn MCP connection verified." });
+        setPhase({ kind: "connected", detail: result.reason || "LinkedIn session verified." });
       } else {
-        setPhase({ kind: "error", message: "LinkedIn MCP test did not pass yet." });
+        setPhase({ kind: "error", message: result.reason || "LinkedIn session test did not pass yet." });
       }
     } catch (err) {
       setPhase({
         kind: "error",
-        message: err instanceof Error ? err.message : "Could not test LinkedIn MCP.",
+        message: err instanceof Error ? err.message : "Could not test LinkedIn Connector.",
       });
     }
   };
@@ -97,13 +120,15 @@ export function LinkedInStep({ onNext, onSkip, onBack }: LinkedInStepProps) {
   const statusText = (() => {
     switch (phase.kind) {
       case "loading":
-        return "Checking local LinkedIn MCP server…";
+        return "Checking LinkedIn Connector…";
       case "disconnected":
         return phase.detail ?? "Not connected";
       case "connecting":
-        return "Connecting to local LinkedIn MCP server…";
+        return "Opening LinkedIn sign-in…";
+      case "pending":
+        return phase.message;
       case "connected":
-        return phase.detail ?? phase.account ?? "Connected via LinkedIn MCP";
+        return phase.detail ?? phase.account ?? "Connected via LinkedIn Connector";
       case "error":
         return phase.message;
     }
@@ -117,8 +142,8 @@ export function LinkedInStep({ onNext, onSkip, onBack }: LinkedInStepProps) {
     >
       <StepHeading
         id="orin-step-linkedin-title"
-        title="LinkedIn (Read-Only · Optional)"
-        body="Optionally connect LinkedIn via ORIN's local MCP server to verify profiles, read posts, and check jobs. Automated sending is disabled."
+        title="LinkedIn Connector (Read-Only)"
+        body="Connect LinkedIn locally to research profiles, companies, posts, and jobs. Automated sending is disabled."
       />
 
       <div className="mt-6 rounded-xl border border-hairline bg-card p-4">
@@ -128,7 +153,7 @@ export function LinkedInStep({ onNext, onSkip, onBack }: LinkedInStepProps) {
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <p className="text-[14px] font-semibold text-ink">LinkedIn (Read-Only MCP)</p>
+              <p className="text-[14px] font-semibold text-ink">LinkedIn Connector (Read-Only)</p>
               {phase.kind === "connected" ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">
                   <CheckCircle2 size={12} aria-hidden="true" />

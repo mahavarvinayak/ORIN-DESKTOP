@@ -12,6 +12,8 @@ import type { LinkedInCapZone, LinkedInGuardStatus } from "../types";
 export interface LinkedInGuardCardProps {
   compact?: boolean;
   className?: string;
+  /** Override whether LinkedIn is currently connected (defaults to server-reported status). */
+  connected?: boolean;
 }
 
 function zoneFor(cap: number): LinkedInCapZone {
@@ -46,7 +48,7 @@ function zoneMeta(zone: LinkedInCapZone): { label: string; hint: string; badge: 
   }
 }
 
-export function LinkedInGuardCard({ compact = false, className }: LinkedInGuardCardProps) {
+export function LinkedInGuardCard({ compact = false, className, connected }: LinkedInGuardCardProps) {
   const [status, setStatus] = useState<LinkedInGuardStatus | null>(null);
   const [draftCap, setDraftCap] = useState(40);
   const [loading, setLoading] = useState(true);
@@ -109,6 +111,7 @@ export function LinkedInGuardCard({ compact = false, className }: LinkedInGuardC
   const meta = zoneMeta(activeZone);
   const pct = status && status.dailyCap > 0 ? Math.min(100, Math.round((status.usedToday / status.dailyCap) * 100)) : 0;
   const dirty = status !== null && draftCap !== status.dailyCap;
+  const isConnected = connected ?? status?.connected ?? false;
 
   return (
     <section
@@ -131,10 +134,14 @@ export function LinkedInGuardCard({ compact = false, className }: LinkedInGuardC
             <span
               className={cn(
                 "rounded-full px-2 py-0.5 text-[10.5px] font-medium",
-                status.paused ? "bg-danger/15 text-danger" : "bg-success/15 text-success",
+                status.paused
+                  ? "bg-danger/15 text-danger"
+                  : isConnected
+                    ? "bg-success/15 text-success"
+                    : "bg-ink/10 text-ink-secondary",
               )}
             >
-              {status.paused ? "Paused" : "Active"}
+              {status.paused ? "Paused" : isConnected ? "Active" : "Not connected"}
             </span>
           ) : null}
         </div>

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { existsSync, mkdirSync } from "node:fs";
-import { basename, join } from "node:path";
+import { mkdirSync } from "node:fs";
+import { basename } from "node:path";
 
 import { isHiddenDisabledDriver } from "../shared/ai-provider-presets.ts";
 import { approvalModeFor } from "../shared/approval-mode.ts";
@@ -10,7 +10,6 @@ import { isPersistentQuestionCard } from "../shared/ask-question.ts";
 import type { ResolvedSender } from "../shared/wire.ts";
 import { admit } from "./admission.ts";
 import { saveImage } from "./attachments.ts";
-import { ADDED_ENDPOINT_PREFIX } from "./openai-compat-endpoints.ts";
 import { autoVerdict, deliverFullAccessApproval, undeliveredApprovalTool } from "./auto-approve.ts";
 import {
   agentBrowserIntegration,
@@ -28,6 +27,7 @@ import { DATA_DIR, builtInBrowserEnabled, customMcpServers, type AppConfig } fro
 import type { ModelSelection, ProviderInstance, RequestOutcome, RuntimeEvent, SendTurnInput } from "./contracts.ts";
 import type { Coordinator, HostTurnResult } from "./coordinator.ts";
 import { CRM_INSTRUCTIONS, CRM_INTERNAL_MCP_PATH, CRM_TOOL_NAMES, crmRpc } from "./crm/mcp-tools.ts";
+import { isManagedLinkedInInstalled, isManagedLinkedInRowConnected, linkedinBinaryPath, linkedinServerArgs, linkedinSpawnEnv } from "./crm/linkedin-session.ts";
 import { getCrmService } from "./crm/service.ts";
 import { appendDecision } from "./decision-log.ts";
 import type { DirectSendInput, DirectSendReceipt } from "./direct-send.ts";
@@ -39,9 +39,6 @@ import type { ProviderRegistry } from "./harness/registry.ts";
 import { harnessMcpTokenEnv } from "./harness-mcp-token.ts";
 import { createDispatchClaims } from "./host/dispatch-claims.ts";
 import { readIcpProfile } from "./icp-context.ts";
-import { LINKEDIN_MCP_LAYER_ID, venvScriptPath } from "./layers/install-mcp.ts";
-import { LINKEDIN_MCP } from "./layers/pins.ts";
-import { createLayerStateStore } from "./layers/store.ts";
 import { gateServer } from "./mcp-gate-config.ts";
 import { ENGINES_INTERNAL_MCP_PATH, enginesRpc } from "./orin-engines-mcp.ts";
 import { listSkillCatalog, routeSkillsPromptPart, SKILLS_INTERNAL_MCP_PATH, skillsRpc } from "./orin-skills-mcp.ts";
@@ -58,6 +55,19 @@ import type { SessionRegistry } from "./sessions.ts";
 import { drainSteeredMessages, queueSteeredMessage } from "./steer-queue.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 import { botPersona, buildSystemPrompt, composioSystemPrompt } from "./system-prompt.ts";
+
+/** Resolves only the bot's explicitly assigned AI instance; never falls back to another provider. */
+export function selectAssignedModel(
+  preferred: ModelSelection | undefined,
+  getInstance: (id: string) => ProviderInstance | null | undefined,
+): { instance: ProviderInstance; selection: ModelSelection } | null {
+  const instanceId = preferred?.instanceId?.trim();
+  if (!instanceId) return null;
+  const exact = getInstance(instanceId);
+  if (!exact || exact.enabled === false || isHiddenDisabledDriver(exact.driverKind)) return null;
+  const model = preferred?.model?.trim() || exact.models?.default?.trim() || "";
+  return { instance: exact, selection: { ...preferred, instanceId, model } };
+}
 import { ToolResults } from "./tool-results.ts";
 import { workspaceDir } from "./workspace.ts";
 
@@ -382,42 +392,8 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     },
   });
 
-  function resolveFallbackInstance(preferred?: ModelSelection): { instance: ProviderInstance; selection: ModelSelection } | null {
-    if (preferred?.instanceId) {
-      const exact = registry.get(preferred.instanceId);
-      if (exact && exact.enabled !== false && !isHiddenDisabledDriver(exact.driverKind)) {
-        return { instance: exact, selection: { ...preferred, model: preferred.model || exact.models?.default || "" } };
-      }
-    }
-    const saved = deps.cfg().defaultModelSelection;
-    if (saved?.instanceId && saved.model) {
-      const inst = registry.get(saved.instanceId);
-      if (inst && inst.enabled !== false && !isHiddenDisabledDriver(inst.driverKind)) {
-        return { instance: inst, selection: saved };
-      }
-    }
-    const instances = registry.instances().filter((i) => i.enabled !== false && !isHiddenDisabledDriver(i.driverKind));
-    const isReady = (i: ProviderInstance) => {
-      const snap = registry.lastSnapshot(i.instanceId);
-      return snap?.state === "available" && snap.authenticated !== false;
-    };
-    const isAddedCompat = (i: ProviderInstance) =>
-      i.driverKind === "openai-compat" && i.instanceId.startsWith(ADDED_ENDPOINT_PREFIX);
-    const chosen =
-      instances.find((i) => isAddedCompat(i) && isReady(i)) ??
-      instances.find((i) => i.driverKind === "openai-compat" && isReady(i)) ??
-      instances.find((i) => isReady(i)) ??
-      instances.find((i) => isAddedCompat(i)) ??
-      instances.find((i) => i.models?.default) ??
-      instances[0];
-    if (!chosen) return null;
-    return {
-      instance: chosen,
-      selection: {
-        instanceId: chosen.instanceId,
-        model: chosen.models?.default ?? "",
-      },
-    };
+  function resolveAssignedInstance(preferred?: ModelSelection): { instance: ProviderInstance; selection: ModelSelection } | null {
+    return selectAssignedModel(preferred, (id) => registry.get(id));
   }
 
   function closeOpenApprovals(threadId: string): void {
@@ -510,17 +486,22 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
 
     const customServers = { ...customMcpServers(cfg, bot.mcpServers ?? undefined, bot.id) };
     let hasLinkedIn = Object.keys(customServers).some((name) => /linkedin/iu.test(name));
-    if (!hasLinkedIn) {
-      const layerStore = createLayerStateStore({ dataDir: DATA_DIR });
-      const linkedinBin = venvScriptPath(join(DATA_DIR, "venvs", LINKEDIN_MCP.venv), LINKEDIN_MCP.command.script);
-      if (
-        layerStore.isEnabled("linkedin-mcp-server") &&
-        layerStore.isEnabled(LINKEDIN_MCP_LAYER_ID) &&
-        existsSync(linkedinBin)
-      ) {
+    if (!hasLinkedIn && isManagedLinkedInInstalled(DATA_DIR)) {
+      let liConnected = false;
+      try {
+        const liRow = getCrmService().repositories.connections.get("linkedin");
+        liConnected = isManagedLinkedInRowConnected(liRow, DATA_DIR);
+      } catch {
+        liConnected = false;
+      }
+      if (liConnected) {
         const gated = gateServer({
           name: "linkedin",
-          server: { command: linkedinBin, args: [...LINKEDIN_MCP.command.args], env: {} },
+          server: {
+            command: linkedinBinaryPath(DATA_DIR),
+            args: linkedinServerArgs(DATA_DIR),
+            env: linkedinSpawnEnv(),
+          },
           threadId,
           budget: 0,
           nodeEnv: AGENTS_NODE_FLAG,
@@ -676,12 +657,12 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     const bot = store.projectBotForTask(botId, threadId) ?? rawBot;
     const cfg = deps.cfg();
 
-    const resolved = resolveFallbackInstance(bot.modelSelection);
+    const resolved = resolveAssignedInstance(bot.modelSelection);
     if (!resolved) {
-      throw new DirectSendRefused(409, {
-        error: "No AI provider is configured yet. Open Settings → AI & Models to connect a provider or paste an API key.",
-        code: "no_ai",
-      });
+      const error = bot.modelSelection?.instanceId?.trim()
+        ? `The AI provider assigned to ${bot.name} is unavailable or disabled. Pick an active model for ${bot.name} in its model menu or Settings → AI & Models.`
+        : `No AI model is assigned to ${bot.name} yet. Pick a model from ${bot.name}'s model menu (or Settings → AI & Models) before sending a message.`;
+      throw new DirectSendRefused(409, { error, code: "no_ai" });
     }
     const { instance, selection } = resolved;
 
