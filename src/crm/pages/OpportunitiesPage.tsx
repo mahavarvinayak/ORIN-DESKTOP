@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { Columns3, FilePlus, Plus, Rows3, Trash2 } from "lucide-react";
 
 import { cn } from "@/lib/cn";
+import { formatLeadSourceLabel } from "../../../shared/engine-labels";
 
 import { crmClient } from "../api/client";
 import { DataTable, type DataTableColumn } from "../components/DataTable";
@@ -118,7 +119,7 @@ export function OpportunitiesPage() {
   }
 
   const sourceOptions = useMemo(
-    () => Array.from(new Set(opportunities.map((opportunity) => opportunity.source))).sort(),
+    () => Array.from(new Set(opportunities.map((opportunity) => formatLeadSourceLabel(opportunity.source)))).sort(),
     [opportunities],
   );
 
@@ -130,7 +131,7 @@ export function OpportunitiesPage() {
         companyName(opportunity).toLowerCase().includes(needle) ||
         personName(opportunity).toLowerCase().includes(needle) ||
         opportunity.proof_hook.toLowerCase().includes(needle);
-      const matchesSource = sources.size === 0 || sources.has(opportunity.source);
+      const matchesSource = sources.size === 0 || sources.has(formatLeadSourceLabel(opportunity.source));
       return matchesSearch && matchesSource;
     });
   }, [opportunities, search, sources, companyById, personById]);

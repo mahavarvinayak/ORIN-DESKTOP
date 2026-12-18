@@ -172,10 +172,10 @@ describe("Phase B: local engines MCP RPC (B2)", () => {
     ...overrides,
   });
 
-  it("lists all 7 engine tools", async () => {
+  it("lists all 8 engine tools", async () => {
     const listed = await enginesRpc({ method: "tools/list" }, makeDeps());
-    expect("tools" in listed && listed.tools.length).toBe(7);
-    expect(ENGINE_TOOL_DEFINITIONS.length).toBe(7);
+    expect("tools" in listed && listed.tools.length).toBe(8);
+    expect(ENGINE_TOOL_DEFINITIONS.length).toBe(8);
   });
 
   it("reports engine status accurately", async () => {

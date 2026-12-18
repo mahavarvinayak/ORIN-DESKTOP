@@ -580,7 +580,7 @@ describe("Phase D: unified 17-item post-v1 regression matrix", () => {
     expect(iconsSrc).not.toMatch(/\bfetch\s*\(/);
   });
 
-  it("Item 16: wires CRM, 7 engine tools, LinkedIn guard, browser fallback, and packages/routes real 334 skills", async () => {
+  it("Item 16: wires CRM, 8 engine tools, LinkedIn guard, browser fallback, and packages/routes real 334 skills", async () => {
     const turnEngineSrc = readRepo("server/orin-turn-engine.ts");
     expect(turnEngineSrc).toContain("EMAIL_INTERNAL_MCP_PATH");
     expect(turnEngineSrc).toContain("CRM_INTERNAL_MCP_PATH");
@@ -592,7 +592,7 @@ describe("Phase D: unified 17-item post-v1 regression matrix", () => {
     expect(CRM_TOOL_DEFINITIONS).toHaveLength(CRM_TOOL_NAMES.size);
     expect(CRM_TOOL_NAMES.has("orin_save_lead")).toBe(true);
 
-    expect(ENGINE_TOOL_DEFINITIONS).toHaveLength(7);
+    expect(ENGINE_TOOL_DEFINITIONS).toHaveLength(8);
     expect(readRepo("server/orin-engines-mcp.ts")).toContain("shell: false");
     expect(parseHarnessMcpKind("engines")).toBe("engines");
     expect(parseHarnessMcpKind("skills")).toBe("skills");

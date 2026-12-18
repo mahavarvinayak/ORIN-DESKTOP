@@ -76,8 +76,15 @@ export interface LayerStateStoreOptions {
   dataDir?: string;
 }
 
+/** Optional layers that stay disabled until the user explicitly enables them (for example local-directory search). */
+export const DEFAULT_DISABLED_LAYER_IDS: ReadonlySet<string> = new Set(["google-maps-scraper", "go"]);
+
+function defaultEnabledFor(id: string): boolean {
+  return !DEFAULT_DISABLED_LAYER_IDS.has(id);
+}
+
 function initialState(id: string): LayerState {
-  return { schemaVersion: 1, id, version: "", enabled: true };
+  return { schemaVersion: 1, id, version: "", enabled: defaultEnabledFor(id) };
 }
 
 export function createLayerStateStore(options: LayerStateStoreOptions = {}): LayerStateStore {
@@ -137,7 +144,7 @@ export function createLayerStateStore(options: LayerStateStoreOptions = {}): Lay
     return states.sort((a, b) => a.id.localeCompare(b.id));
   };
 
-  const isEnabled = (id: string): boolean => read(id)?.enabled ?? true;
+  const isEnabled = (id: string): boolean => read(id)?.enabled ?? defaultEnabledFor(id);
 
   const setEnabled = (id: string, enabled: boolean): LayerState => update(id, { enabled });
 

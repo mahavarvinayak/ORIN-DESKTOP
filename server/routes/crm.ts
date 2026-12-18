@@ -70,6 +70,7 @@ import type { CrmTable, MessageRow, MessageStatus, OpportunityStage, SavedViewRo
 import { isWidgetKey, parseWidgetRange } from "../crm/widgets.ts";
 import { openGuard, sendMessage as sendMail } from "../email/client.ts";
 import { EmailStore } from "../email/store.ts";
+import { normalizeLeadSource } from "../../shared/engine-labels.ts";
 import { readIcpProfile } from "../icp-context.ts";
 import { LINKEDIN_MCP_LAYER_ID, venvScriptPath } from "../layers/install-mcp.ts";
 import { LINKEDIN_MCP } from "../layers/pins.ts";
@@ -173,16 +174,30 @@ function entityOps<TId extends string | number, TRow extends { id: TId }, TCreat
 
 /** A new opportunity arrives unscored: fill icp_score from the saved ICP unless the caller sent one. */
 function withIcpScore(object: CrmEntity, input: Record<string, unknown>, repositories: CrmRepositories): Record<string, unknown> {
-  if (object !== "opportunities" || input.icp_score !== undefined) return input;
+  if (object !== "opportunities") return input;
+  const normalized = typeof input.source === "string" && input.source.trim().length > 0
+    ? { ...input, source: normalizeLeadSource(input.source) }
+    : input;
+  if (normalized.icp_score !== undefined) return normalized;
   const icp = readIcpProfile();
-  if (icp === null) return input;
-  const person = typeof input.person_id === "string" ? repositories.people.get(input.person_id) : null;
-  const company = typeof input.company_id === "string" ? repositories.companies.get(input.company_id) : null;
-  const text = (key: string): string | undefined => (typeof input[key] === "string" ? input[key] : undefined);
+  if (icp === null) return normalized;
+  const person = typeof normalized.person_id === "string" ? repositories.people.get(normalized.person_id) : null;
+  const company = typeof normalized.company_id === "string" ? repositories.companies.get(normalized.company_id) : null;
+  let industryHint: string | undefined;
+  if (company?.tags) {
+    try {
+      const parsed = JSON.parse(company.tags);
+      if (Array.isArray(parsed)) industryHint = parsed.filter((v): v is string => typeof v === "string").join(" ") || undefined;
+    } catch {
+      industryHint = undefined;
+    }
+  }
+  const text = (key: string): string | undefined => (typeof normalized[key] === "string" ? normalized[key] : undefined);
   return {
-    ...input,
+    ...normalized,
     icp_score: scoreOpportunity(icp, {
       company: company?.name,
+      industry: industryHint,
       companySize: company?.size,
       title: person?.title,
       location: person?.location,

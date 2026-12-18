@@ -6,12 +6,16 @@
 // its provider.
 import type { DatabaseSync } from "node:sqlite";
 
+import { normalizeLeadSource } from "../../shared/engine-labels.ts";
+import { readIcpProfile } from "../icp-context.ts";
+import type { IcpProfile } from "../icp.ts";
 import { LINKEDIN_SEND_DISABLED_MESSAGE, getLinkedInGuardStatus } from "../linkedin-guard.ts";
 import { compileToolSchema, schemaProblems } from "../mcp-schema-validator.ts";
 import { isWorkdayOpen, readCapsConfig } from "./caps.ts";
 import { resolveEmailSendProvider } from "./connections.ts";
 import type { Outbox } from "./outbox.ts";
 import type { CrmRepositories } from "./repositories.ts";
+import { scoreOpportunity } from "./scoring.ts";
 import {
   EMAIL_STATUSES,
   MESSAGE_CHANNELS,
@@ -27,7 +31,7 @@ import {
 
 export const CRM_INTERNAL_MCP_PATH = "/api/internal/crm/mcp";
 
-export const CRM_INSTRUCTIONS = "ORIN CRM tools (email-first, LinkedIn read-only co-pilot): save verified leads with orin_save_lead (including website/LinkedIn URLs and manual-copy connection notes), search and read opportunities, draft and revise messages, ask for a person's approval, queue an APPROVED email for the outbox worker, log activity, and check sending caps plus daily LinkedIn read usage. Automated LinkedIn sending is disabled in ORIN v1; orin_queue_send only enqueues emails and never sends inline.";
+export const CRM_INSTRUCTIONS = "ORIN CRM tools (email-first, LinkedIn read-only co-pilot): save verified leads with orin_save_lead (deduplicates by LinkedIn URL, email, or name + company; rejects placeholder names; auto-scores against the saved ICP), search opportunities by person, company, domain, email, source, proof hook, or id with orin_search_opportunities, inspect with orin_get_opportunity, clean up duplicates or stages with orin_update_opportunity, orin_archive_opportunity, and orin_merge_opportunities, draft and revise messages, ask for approval, queue an APPROVED email for the outbox worker, log activity, and check sending caps plus daily LinkedIn read usage. Automated LinkedIn sending is disabled in ORIN v1; orin_queue_send only enqueues emails and never sends inline.";
 
 export interface CrmToolAnnotations {
   readonly readOnlyHint: boolean;
@@ -55,6 +59,8 @@ export interface CrmToolDeps {
   readonly now?: () => Date;
   /** The turn's capability is still live; checked around every call. */
   readonly assertActive?: () => void;
+  /** Optional ICP reader override for deterministic scoring in tests. */
+  readonly readIcp?: () => IcpProfile | null;
 }
 
 export interface CrmToolResult {
@@ -90,12 +96,13 @@ const channel = { type: "string", enum: MESSAGE_CHANNELS, description: "EMAIL (d
 export const CRM_TOOL_DEFINITIONS: readonly CrmToolDefinition[] = [
   tool(
     "orin_save_lead",
-    "Create or update a verified lead in the CRM: upserts the company (by domain, LinkedIn URL, or name), the person (by LinkedIn URL or email), and optionally an opportunity, plus optional manual-copy LinkedIn connection note (target <= 300 chars) and follow-up DM.",
+    "Create or update a verified lead in the CRM: upserts the company (by domain, LinkedIn URL, or name), the person (by LinkedIn URL, email, or full_name + company), and optionally an opportunity (auto-scored against the saved ICP when icp_score is omitted). Rejects placeholder or unconfirmed person names.",
     {
-      full_name: text(200, "Decision-maker full name."),
+      full_name: text(200, "Decision-maker full name (real name, never a placeholder)."),
       company_name: text(200, "Company name."),
       company_domain: text(255, "Company website or domain."),
       company_linkedin_url: text(500, "Company LinkedIn page URL."),
+      company_industry: text(120, "Company industry or sector (used for ICP scoring)."),
       company_size: text(100, "Company size or headcount band."),
       company_summary: text(2000, "Short company summary."),
       title: text(200, "Job title or role."),
@@ -116,9 +123,9 @@ export const CRM_TOOL_DEFINITIONS: readonly CrmToolDefinition[] = [
   ),
   tool(
     "orin_search_opportunities",
-    "Search ORIN CRM opportunities by free text (source, proof hook or id), stage and minimum ICP score. Returns the newest best-scoring matches.",
+    "Search ORIN CRM opportunities by free text (person name, title, email, company name, domain, source, proof hook, or id), stage, and minimum ICP score. Returns enriched rows with IDs, person, and company fields.",
     {
-      query: text(200, "Words to match in the source, proof hook or id."),
+      query: text(200, "Words to match in person name, title, email, company name, domain, source, proof hook, or id."),
       stage: { type: "string", enum: OPPORTUNITY_STAGES, description: "Only this pipeline stage." },
       min_icp_score: { type: "integer", minimum: 0, maximum: 100, description: "Only opportunities scored at least this." },
       limit: { type: "integer", minimum: 1, maximum: 200, description: "Rows to return. Default 50." },
@@ -133,6 +140,41 @@ export const CRM_TOOL_DEFINITIONS: readonly CrmToolDefinition[] = [
     { opportunity_id: id("From orin_search_opportunities.") },
     ["opportunity_id"],
     READ,
+  ),
+  tool(
+    "orin_update_opportunity",
+    "Update an existing ORIN CRM opportunity by id (stage, ICP score, deal value, source, or proof hook).",
+    {
+      opportunity_id: id("Opportunity id from orin_search_opportunities."),
+      stage: { type: "string", enum: OPPORTUNITY_STAGES, description: "New pipeline stage." },
+      icp_score: { type: "integer", minimum: 0, maximum: 100, description: "Updated ICP score (0-100)." },
+      value: text(120, "Optional deal value or range."),
+      source: text(120, "Normalized lead source."),
+      proof_hook: text(1000, "Updated buying signal or reason to reach out."),
+    },
+    ["opportunity_id"],
+    WRITE,
+  ),
+  tool(
+    "orin_archive_opportunity",
+    "Archive an ORIN CRM opportunity by id (sets stage to ARCHIVED and logs the reason). Does not delete history.",
+    {
+      opportunity_id: id("Opportunity id to archive."),
+      reason: text(500, "Short reason for archiving (for example duplicate or out of ICP)."),
+    },
+    ["opportunity_id"],
+    WRITE,
+  ),
+  tool(
+    "orin_merge_opportunities",
+    "Merge a duplicate opportunity into a kept opportunity: backfills blank fields on the kept opportunity, person, and company, moves messages and tasks to the kept opportunity, logs the merge, and archives the duplicate.",
+    {
+      keep_opportunity_id: id("Primary opportunity id to keep."),
+      duplicate_opportunity_id: id("Duplicate opportunity id to merge and archive."),
+      reason: text(500, "Optional note explaining the merge."),
+    },
+    ["keep_opportunity_id", "duplicate_opportunity_id"],
+    WRITE,
   ),
   tool(
     "orin_create_draft",
@@ -248,36 +290,71 @@ function detailText(value: unknown): string {
   return value === undefined ? "{}" : JSON.stringify(value);
 }
 
+interface EnrichedOpportunityRow extends OpportunityRow {
+  person_name: string | null;
+  person_title: string | null;
+  person_email: string | null;
+  person_email_status: string | null;
+  person_linkedin_url: string | null;
+  person_location: string | null;
+  company_name: string | null;
+  company_domain: string | null;
+  company_size: string | null;
+}
+
 function searchOpportunities(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolResult {
   const clauses: string[] = [];
   const values: Array<string | number> = [];
   const query = textArg(args, "query");
   if (query !== undefined) {
     const like = `%${query}%`;
-    clauses.push("(source LIKE ? OR proof_hook LIKE ? OR id LIKE ?)");
-    values.push(like, like, like);
+    clauses.push(
+      "(o.source LIKE ? OR o.proof_hook LIKE ? OR o.id LIKE ? OR p.full_name LIKE ? OR p.title LIKE ? OR p.email LIKE ? OR p.location LIKE ? OR c.name LIKE ? OR c.domain LIKE ? OR c.tags LIKE ?)",
+    );
+    values.push(like, like, like, like, like, like, like, like, like, like);
   }
   const stage = textArg(args, "stage");
   if (stage !== undefined) {
     if (!(OPPORTUNITY_STAGES as readonly string[]).includes(stage)) return fail(`Unknown stage: ${stage}.`);
-    clauses.push("stage = ?");
+    clauses.push("o.stage = ?");
     values.push(stage);
   }
   const minScore = numberArg(args, "min_icp_score");
   if (minScore !== undefined) {
-    clauses.push("icp_score >= ?");
+    clauses.push("o.icp_score >= ?");
     values.push(minScore);
   }
   const limit = numberArg(args, "limit") ?? 50;
   const offset = numberArg(args, "offset") ?? 0;
   const where = clauses.length ? ` WHERE ${clauses.join(" AND ")}` : "";
   const rows = deps.service.db
-    .prepare(`SELECT * FROM opportunities${where} ORDER BY icp_score DESC, updated_at DESC, id ASC LIMIT ? OFFSET ?`)
-    .all(...values, limit, offset) as unknown as OpportunityRow[];
-  return ok(
-    `Found ${rows.length} opportunit${rows.length === 1 ? "y" : "ies"}.`,
-    { opportunities: rows, count: rows.length, limit, offset },
-  );
+    .prepare(
+      `SELECT o.*,
+        p.full_name AS person_name,
+        p.title AS person_title,
+        p.email AS person_email,
+        p.email_status AS person_email_status,
+        p.linkedin_url AS person_linkedin_url,
+        p.location AS person_location,
+        c.name AS company_name,
+        c.domain AS company_domain,
+        c.size AS company_size
+      FROM opportunities o
+      LEFT JOIN people p ON p.id = o.person_id
+      LEFT JOIN companies c ON c.id = COALESCE(o.company_id, p.company_id)${where}
+      ORDER BY o.icp_score DESC, o.updated_at DESC, o.id ASC
+      LIMIT ? OFFSET ?`,
+    )
+    .all(...values, limit, offset) as unknown as EnrichedOpportunityRow[];
+  const header = `Found ${rows.length} opportunit${rows.length === 1 ? "y" : "ies"}.`;
+  const preview = rows.slice(0, 25).map((r) => {
+    const who = r.person_name || "No contact";
+    const org = r.company_name ? ` (${r.company_name})` : "";
+    const emailPart = r.person_email ? ` | ${r.person_email} [${r.person_email_status ?? "UNVERIFIED"}]` : "";
+    return `- ${r.id} | ${who}${org} | ${r.stage} | ICP ${r.icp_score} | ${r.source}${emailPart}`;
+  });
+  const textOut = preview.length > 0 ? `${header}\n${preview.join("\n")}${rows.length > 25 ? `\n...and ${rows.length - 25} more.` : ""}` : header;
+  return ok(textOut, { opportunities: rows, count: rows.length, limit, offset });
 }
 
 function getOpportunity(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolResult {
@@ -294,6 +371,133 @@ function getOpportunity(deps: CrmToolDeps, args: Record<string, unknown>): CrmTo
   return ok(
     `Opportunity ${opportunity.id} (${opportunity.stage}, ICP ${opportunity.icp_score}) with ${messages.length} message${messages.length === 1 ? "" : "s"}.`,
     { opportunity, person, company, messages },
+  );
+}
+
+function updateOpportunity(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolResult {
+  const opportunityId = textArg(args, "opportunity_id");
+  if (opportunityId === undefined) return fail("opportunity_id is required.");
+  const { repositories } = deps.service;
+  const existing = repositories.opportunities.get(opportunityId);
+  if (existing === null) return fail(`No opportunity with id ${opportunityId}.`);
+  const patch: Partial<OpportunityRow> = {};
+  const stageRaw = trimmed(args, "stage");
+  if (stageRaw !== undefined) {
+    if (!(OPPORTUNITY_STAGES as readonly string[]).includes(stageRaw)) return fail(`Unknown stage: ${stageRaw}.`);
+    patch.stage = stageRaw as OpportunityStage;
+  }
+  const icpScore = numberArg(args, "icp_score");
+  if (icpScore !== undefined) patch.icp_score = Math.max(0, Math.min(100, Math.round(icpScore)));
+  const value = stringField(args, "value");
+  if (value !== undefined) patch.value = value.trim();
+  const source = trimmed(args, "source");
+  if (source !== undefined) patch.source = normalizeLeadSource(source);
+  const proofHook = stringField(args, "proof_hook");
+  if (proofHook !== undefined) patch.proof_hook = proofHook.trim();
+  if (Object.keys(patch).length === 0) return fail("Provide at least one field to update.");
+  const updated = repositories.opportunities.update(opportunityId, patch) ?? existing;
+  repositories.activities.create({
+    entity_type: "opportunity",
+    entity_id: updated.id,
+    type: "opportunity_updated",
+    detail: JSON.stringify(patch),
+  });
+  return ok(`Updated opportunity ${updated.id} (${updated.stage}, ICP ${updated.icp_score}).`, { opportunity: updated });
+}
+
+function archiveOpportunity(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolResult {
+  const opportunityId = textArg(args, "opportunity_id");
+  if (opportunityId === undefined) return fail("opportunity_id is required.");
+  const reason = trimmed(args, "reason") ?? "";
+  const { repositories } = deps.service;
+  const existing = repositories.opportunities.get(opportunityId);
+  if (existing === null) return fail(`No opportunity with id ${opportunityId}.`);
+  const updated = repositories.opportunities.update(opportunityId, { stage: "ARCHIVED" }) ?? existing;
+  repositories.activities.create({
+    entity_type: "opportunity",
+    entity_id: updated.id,
+    type: "opportunity_archived",
+    detail: JSON.stringify({ previous_stage: existing.stage, ...(reason ? { reason } : {}) }),
+  });
+  return ok(`Archived opportunity ${updated.id}${reason ? ` (${reason})` : ""}.`, { opportunity: updated });
+}
+
+function mergeOpportunities(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolResult {
+  const keepId = textArg(args, "keep_opportunity_id");
+  const dupId = textArg(args, "duplicate_opportunity_id");
+  if (keepId === undefined || dupId === undefined) return fail("keep_opportunity_id and duplicate_opportunity_id are required.");
+  if (keepId === dupId) return fail("keep_opportunity_id and duplicate_opportunity_id must be different.");
+  const reason = trimmed(args, "reason") ?? "merged duplicate";
+  const { db, repositories } = deps.service;
+  const keep = repositories.opportunities.get(keepId);
+  const dup = repositories.opportunities.get(dupId);
+  if (keep === null) return fail(`No opportunity with id ${keepId}.`);
+  if (dup === null) return fail(`No opportunity with id ${dupId}.`);
+
+  if (keep.company_id && dup.company_id && keep.company_id !== dup.company_id) {
+    const keepCo = repositories.companies.get(keep.company_id);
+    const dupCo = repositories.companies.get(dup.company_id);
+    if (keepCo && dupCo) {
+      const coPatch: Partial<CompanyRow> = {};
+      if (!keepCo.domain && dupCo.domain) coPatch.domain = dupCo.domain;
+      if (!keepCo.linkedin_url && dupCo.linkedin_url) coPatch.linkedin_url = dupCo.linkedin_url;
+      if (!keepCo.size && dupCo.size) coPatch.size = dupCo.size;
+      if (!keepCo.summary && dupCo.summary) coPatch.summary = dupCo.summary;
+      if (Object.keys(coPatch).length > 0) repositories.companies.update(keepCo.id, coPatch);
+    }
+  }
+  if (keep.person_id && dup.person_id && keep.person_id !== dup.person_id) {
+    const keepP = repositories.people.get(keep.person_id);
+    const dupP = repositories.people.get(dup.person_id);
+    if (keepP && dupP) {
+      const pPatch: Partial<PersonRow> = {};
+      if (!keepP.company_id && dupP.company_id) pPatch.company_id = dupP.company_id;
+      if (!keepP.title && dupP.title) pPatch.title = dupP.title;
+      if (!keepP.email && dupP.email) {
+        pPatch.email = dupP.email;
+        pPatch.email_status = dupP.email_status;
+      }
+      if (!keepP.linkedin_url && dupP.linkedin_url) pPatch.linkedin_url = dupP.linkedin_url;
+      if (!keepP.location && dupP.location) pPatch.location = dupP.location;
+      if (!keepP.connection_note && dupP.connection_note) pPatch.connection_note = dupP.connection_note;
+      if (!keepP.followup_dm && dupP.followup_dm) pPatch.followup_dm = dupP.followup_dm;
+      if (Object.keys(pPatch).length > 0) repositories.people.update(keepP.id, pPatch);
+    }
+  }
+
+  const keepPatch: Partial<OpportunityRow> = {};
+  if (!keep.person_id && dup.person_id) keepPatch.person_id = dup.person_id;
+  if (!keep.company_id && dup.company_id) keepPatch.company_id = dup.company_id;
+  if (!keep.proof_hook && dup.proof_hook) keepPatch.proof_hook = dup.proof_hook;
+  if (!keep.value && dup.value) keepPatch.value = dup.value;
+  if ((!keep.source || keep.source === "research") && dup.source && dup.source !== "research") {
+    keepPatch.source = normalizeLeadSource(dup.source);
+  }
+  if (dup.icp_score > keep.icp_score) keepPatch.icp_score = dup.icp_score;
+  const kept = Object.keys(keepPatch).length > 0 ? repositories.opportunities.update(keep.id, keepPatch) ?? keep : keep;
+
+  const movedMessages = Number(db.prepare("UPDATE messages SET opportunity_id = ? WHERE opportunity_id = ?").run(kept.id, dup.id).changes ?? 0);
+  const movedTasks = Number(db.prepare("UPDATE tasks SET opportunity_id = ? WHERE opportunity_id = ?").run(kept.id, dup.id).changes ?? 0);
+
+  const archivedNote = dup.proof_hook ? `${dup.proof_hook} [Merged into ${kept.id}]` : `Merged into ${kept.id}`;
+  const archived = repositories.opportunities.update(dup.id, { stage: "ARCHIVED", proof_hook: archivedNote.slice(0, 1000) }) ?? dup;
+
+  repositories.activities.create({
+    entity_type: "opportunity",
+    entity_id: kept.id,
+    type: "opportunity_merged",
+    detail: JSON.stringify({ duplicate_opportunity_id: dup.id, moved_messages: movedMessages, moved_tasks: movedTasks, reason }),
+  });
+  repositories.activities.create({
+    entity_type: "opportunity",
+    entity_id: dup.id,
+    type: "opportunity_archived",
+    detail: JSON.stringify({ merged_into: kept.id, reason }),
+  });
+
+  return ok(
+    `Merged ${dup.id} into ${kept.id} (moved ${movedMessages} message${movedMessages === 1 ? "" : "s"}, ${movedTasks} task${movedTasks === 1 ? "" : "s"}) and archived the duplicate.`,
+    { kept, archived, moved_messages: movedMessages, moved_tasks: movedTasks },
   );
 }
 
@@ -451,6 +655,54 @@ function checkCaps(deps: CrmToolDeps): CrmToolResult {
 
 const HTTPS_SCHEME = "https:" + "//";
 
+const PLACEHOLDER_WORD_RE = /\b(?:unconfirmed|unknown|unnamed|placeholder|surname|tbd|tba|n\/a|pending|none|null|redacted|anonymous|test user|john doe|jane doe|example person|sample lead)\b/iu;
+const ROLE_ONLY_NAME_RE = /^(?:founder|co[-\s]?founder|ceo|cto|cmo|coo|cfo|cro|cpo|owner|director|manager|head|vp|vice president|partner|managing partner|admin|team|info|contact|sales|support|hello|marketing|hr|hiring manager|decision maker|recruiter|lead)$/iu;
+const BRACKET_PLACEHOLDER_RE = /[()\[\]{}][^()\[\]{}]*(?:unconfirmed|unknown|tbd|placeholder|last name|first name|surname|verify|missing|\?)[^()\[\]{}]*[()\[\]{}]/iu;
+
+/** True when a proposed person name looks like a placeholder rather than a real named contact. */
+export function isPlaceholderPersonName(raw: string): boolean {
+  const clean = raw.trim().replace(/\s+/gu, " ");
+  if (clean.length < 2) return true;
+  if (/^[a-z]\.?$/iu.test(clean)) return true;
+  if (/^[-–—_.?]+$/u.test(clean)) return true;
+  if (PLACEHOLDER_WORD_RE.test(clean)) return true;
+  if (ROLE_ONLY_NAME_RE.test(clean)) return true;
+  if (BRACKET_PLACEHOLDER_RE.test(clean)) return true;
+  if (/\?{1,}$/u.test(clean)) return true;
+  return false;
+}
+
+function normalizeNameKey(raw: string): string {
+  return raw.trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
+function mergeCompanyTags(existingJson: string | undefined, industry: string | undefined): string | undefined {
+  if (!industry) return undefined;
+  let tags: string[] = [];
+  if (existingJson) {
+    try {
+      const parsed = JSON.parse(existingJson);
+      if (Array.isArray(parsed)) tags = parsed.filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+    } catch {
+      tags = [];
+    }
+  }
+  const needle = industry.trim().toLowerCase();
+  if (tags.some((t) => t.trim().toLowerCase() === needle)) return undefined;
+  tags.push(industry.trim());
+  return JSON.stringify(tags);
+}
+
+function companyTagsText(existingJson: string | undefined): string {
+  if (!existingJson) return "";
+  try {
+    const parsed = JSON.parse(existingJson);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string").join(" ") : "";
+  } catch {
+    return "";
+  }
+}
+
 function trimmed(args: Record<string, unknown>, key: string): string | undefined {
   const value = args[key];
   if (typeof value !== "string") return undefined;
@@ -480,11 +732,15 @@ function normalizeLinkedInKey(raw: string): string {
 function saveLead(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolResult {
   const fullName = trimmed(args, "full_name");
   if (fullName === undefined) return fail("full_name is required.");
+  if (isPlaceholderPersonName(fullName)) {
+    return fail(`Refused to save placeholder contact name "${fullName}". Confirm the person's real name before calling orin_save_lead.`);
+  }
   const { repositories } = deps.service;
 
   const companyName = trimmed(args, "company_name");
   const companyDomain = trimmed(args, "company_domain");
   const companyLinkedin = trimmed(args, "company_linkedin_url");
+  const companyIndustry = trimmed(args, "company_industry");
   const companySize = trimmed(args, "company_size");
   const companySummary = trimmed(args, "company_summary");
 
@@ -506,14 +762,18 @@ function saveLead(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolResu
       if (companyLinkedin) patch.linkedin_url = companyLinkedin;
       if (companySize) patch.size = companySize;
       if (companySummary) patch.summary = companySummary;
+      const mergedTags = mergeCompanyTags(existing.tags, companyIndustry);
+      if (mergedTags) patch.tags = mergedTags;
       company = Object.keys(patch).length > 0 ? repositories.companies.update(existing.id, patch) ?? existing : existing;
     } else {
+      const initialTags = mergeCompanyTags(undefined, companyIndustry);
       company = repositories.companies.create({
         name: companyName ?? domainKey,
         domain: companyDomain ?? "",
         linkedin_url: companyLinkedin ?? "",
         size: companySize ?? "",
         summary: companySummary ?? "",
+        ...(initialTags ? { tags: initialTags } : {}),
       });
       companyCreated = true;
     }
@@ -532,9 +792,12 @@ function saveLead(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolResu
 
   const personLiKey = linkedinUrl ? normalizeLinkedInKey(linkedinUrl) : "";
   const personEmailKey = email ? email.toLowerCase() : "";
+  const personNameKey = normalizeNameKey(fullName);
   const existingPerson = repositories.people.list().find((row) =>
     (personLiKey !== "" && row.linkedin_url !== "" && normalizeLinkedInKey(row.linkedin_url) === personLiKey)
-    || (personEmailKey !== "" && row.email !== "" && row.email.trim().toLowerCase() === personEmailKey),
+    || (personEmailKey !== "" && row.email !== "" && row.email.trim().toLowerCase() === personEmailKey)
+    || (company !== null && row.company_id === company.id && normalizeNameKey(row.full_name) === personNameKey)
+    || (company === null && row.company_id === null && personNameKey.includes(" ") && normalizeNameKey(row.full_name) === personNameKey),
   ) ?? null;
 
   let person: PersonRow;
@@ -569,27 +832,53 @@ function saveLead(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolResu
   let opportunityCreated = false;
   if (args.create_opportunity !== false) {
     const whyNow = trimmed(args, "why_now");
-    const source = trimmed(args, "source");
+    const rawSource = trimmed(args, "source");
+    const source = rawSource !== undefined ? normalizeLeadSource(rawSource) : undefined;
     const stageRaw = trimmed(args, "stage");
     const stage = stageRaw && (OPPORTUNITY_STAGES as readonly string[]).includes(stageRaw)
       ? stageRaw as OpportunityStage
       : undefined;
-    const icpScore = numberArg(args, "icp_score");
+    const explicitScore = numberArg(args, "icp_score");
     const existingOpp = repositories.opportunities.list().find((row) => row.person_id === person.id) ?? null;
+    const computeAutoScore = (): number | undefined => {
+      const icp = (deps.readIcp ?? readIcpProfile)();
+      if (icp === null) return undefined;
+      const targetCompany = company ?? (person.company_id ? repositories.companies.get(person.company_id) : null);
+      const industryHint = [companyIndustry, companyTagsText(targetCompany?.tags)].filter(Boolean).join(" ") || undefined;
+      return scoreOpportunity(icp, {
+        company: targetCompany?.name,
+        industry: industryHint,
+        companySize: targetCompany?.size,
+        title: person.title,
+        location: person.location,
+        source: source ?? existingOpp?.source ?? "research",
+        proofHook: whyNow ?? existingOpp?.proof_hook,
+        value: existingOpp?.value,
+      });
+    };
     if (existingOpp) {
       const patch: Partial<OpportunityRow> = {};
       if (company) patch.company_id = company.id;
       if (whyNow) patch.proof_hook = whyNow;
       if (source) patch.source = source;
       if (stage) patch.stage = stage;
-      if (icpScore !== undefined) patch.icp_score = Math.max(0, Math.min(100, Math.round(icpScore)));
+      if (explicitScore !== undefined) {
+        patch.icp_score = Math.max(0, Math.min(100, Math.round(explicitScore)));
+      } else if (existingOpp.icp_score === 0) {
+        const auto = computeAutoScore();
+        if (auto !== undefined && auto > 0) patch.icp_score = auto;
+      }
       opportunity = Object.keys(patch).length > 0 ? repositories.opportunities.update(existingOpp.id, patch) ?? existingOpp : existingOpp;
     } else {
+      const auto = explicitScore === undefined ? computeAutoScore() : undefined;
+      const finalScore = explicitScore !== undefined
+        ? Math.max(0, Math.min(100, Math.round(explicitScore)))
+        : (auto ?? 0);
       opportunity = repositories.opportunities.create({
         person_id: person.id,
         company_id: company?.id ?? person.company_id,
         stage: stage ?? (emailStatus === "VERIFIED" ? "VERIFIED" : "SIGNAL"),
-        icp_score: icpScore !== undefined ? Math.max(0, Math.min(100, Math.round(icpScore))) : 0,
+        icp_score: finalScore,
         source: source ?? "research",
         proof_hook: whyNow ?? "",
       });
@@ -613,7 +902,8 @@ function saveLead(deps: CrmToolDeps, args: Record<string, unknown>): CrmToolResu
 
   const actionLabel = personCreated ? "Saved new lead" : "Updated lead";
   const orgSuffix = company ? ` at ${company.name}` : "";
-  return ok(`${actionLabel} ${person.full_name}${orgSuffix}.`, {
+  const oppSuffix = opportunity ? ` [opportunity_id=${opportunity.id}, stage=${opportunity.stage}, icp_score=${opportunity.icp_score}]` : ` [person_id=${person.id}]`;
+  return ok(`${actionLabel} ${person.full_name}${orgSuffix}${oppSuffix}.`, {
     company,
     person,
     opportunity,
@@ -626,6 +916,9 @@ function callTool(deps: CrmToolDeps, name: string, args: Record<string, unknown>
     case "orin_save_lead": return saveLead(deps, args);
     case "orin_search_opportunities": return searchOpportunities(deps, args);
     case "orin_get_opportunity": return getOpportunity(deps, args);
+    case "orin_update_opportunity": return updateOpportunity(deps, args);
+    case "orin_archive_opportunity": return archiveOpportunity(deps, args);
+    case "orin_merge_opportunities": return mergeOpportunities(deps, args);
     case "orin_create_draft": return createDraft(deps, args);
     case "orin_update_draft": return updateDraft(deps, args);
     case "orin_request_approval": return requestApproval(deps, args);

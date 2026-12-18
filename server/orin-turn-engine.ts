@@ -56,6 +56,9 @@ import { drainSteeredMessages, queueSteeredMessage } from "./steer-queue.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 import { botPersona, buildSystemPrompt, composioSystemPrompt } from "./system-prompt.ts";
 
+import { ToolResults } from "./tool-results.ts";
+import { workspaceDir } from "./workspace.ts";
+
 /** Resolves only the bot's explicitly assigned AI instance; never falls back to another provider. */
 export function selectAssignedModel(
   preferred: ModelSelection | undefined,
@@ -68,8 +71,6 @@ export function selectAssignedModel(
   const model = preferred?.model?.trim() || exact.models?.default?.trim() || "";
   return { instance: exact, selection: { ...preferred, instanceId, model } };
 }
-import { ToolResults } from "./tool-results.ts";
-import { workspaceDir } from "./workspace.ts";
 
 const BASE_ALLOWED_AGENT_TOOLS = [
   "list_bots",
@@ -613,10 +614,14 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     const crmNote = [
       CRM_INSTRUCTIONS,
       "Do not call local HTTP URLs directly; use your mounted MCP tools.",
-      "For public research and verification, use orin_engines_status and the local engine tools (orin_fetch_page, orin_verify_email, orin_check_domain_dns, orin_search_google_maps, orin_search_jobs, orin_search_domain_osint).",
+      "For public research and verification, use orin_engines_status and the local research tools (orin_fetch_page, orin_find_emails, orin_verify_email, orin_check_domain_dns, orin_search_jobs, orin_search_domain_osint). Only use orin_search_google_maps when the user explicitly asks for local directory or Maps-style businesses (such as doctors, clinics, or restaurants).",
+      "In replies to the user, never reveal raw upstream package or protocol names (say LinkedIn Connector, Job Boards, Web Page Reader, Email Verification, Domain Lookup, or Google Maps Finder instead).",
       flags.hasLinkedIn
-        ? "A read-only LinkedIn MCP server is mounted for research; automated connection requests, DMs, comments, likes, and posts are blocked in v1."
-        : "",
+        ? "The read-only LinkedIn Connector is connected and is the primary source for B2B company, profile, and job research; automated connection requests, DMs, comments, likes, and posts are blocked in v1."
+        : "The LinkedIn Connector is not connected right now. If the user needs LinkedIn-sourced leads, ask them to sign in under Settings -> Email & LinkedIn -> LinkedIn Connector.",
+      flags.hasBrowser
+        ? ""
+        : "The built-in browser is currently unavailable on this run; rely on orin_fetch_page, orin_find_emails, and the mounted research tools instead.",
     ]
       .filter(Boolean)
       .join(" ");
@@ -626,7 +631,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     const parts = [
       { id: "crm-engine", label: "ORIN CRM & Pipeline", text: `\n\n${crmNote}` },
       ...(emailNote ? [{ id: "email", label: "Email", text: emailNote }] : []),
-      ...(composioNote ? [{ id: "composio", label: "Connected Apps (Composio Email)", text: composioNote }] : []),
+      ...(composioNote ? [{ id: "composio", label: "Connected Email", text: composioNote }] : []),
       ...(flags.hasBrowser ? [{ id: "browser", label: "Built-in Browser", text: BUILT_IN_BROWSER_SYSTEM_PROMPT }] : []),
       ...(skillPart ? [skillPart] : []),
     ];
@@ -749,7 +754,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
         systemStable: systemPrompt.stable,
         systemVolatile: systemPrompt.volatile,
         integrations,
-        ...(hasBrowser ? { preloadBrowserTools: false } : {}),
+        ...(hasBrowser ? { preloadBrowserTools: /(research|signal|lead|chief)/iu.test(bot.name) } : {}),
       });
       if (claim.cancelled) {
         retiredTurns.add(dispatch.turnId);
@@ -1509,6 +1514,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
           section: b.section ?? "",
           chiefOfStaff: Boolean(b.chiefOfStaff),
           model: b.modelSelection.model,
+          modelAssigned: resolveAssignedInstance(b.modelSelection) !== null,
           busy: b.busy,
         }));
       json(res, 200, { self: senderBot.id, bots: peers });
@@ -1596,6 +1602,14 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
         }
         if (found.id === senderBot.id) {
           json(res, 400, { error: "Cannot assign a task to yourself." });
+          return true;
+        }
+        if (resolveAssignedInstance(found.modelSelection) === null) {
+          json(res, 409, {
+            error: `Cannot assign work to ${found.name} because it has no active AI model assigned. Ask the user to assign a model to ${found.name} or handle the step directly.`,
+            code: "no_ai",
+            botId: found.id,
+          });
           return true;
         }
         targets.push(found);

@@ -47,7 +47,7 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
     owner: "orin",
     label: "Email & LinkedIn",
     icon: Mail,
-    synonyms: ["email", "composio", "gmail", "outlook", "smtp", "imap", "linkedin", "mcp", "connectors"],
+    synonyms: ["email", "gmail", "outlook", "smtp", "imap", "linkedin", "connector", "connectors"],
     when: () => true,
   },
   {
@@ -55,7 +55,7 @@ export const SETTINGS_PAGES: readonly SettingsPage[] = [
     owner: "orin",
     label: "CRM & Tools",
     icon: Layers,
-    synonyms: ["crm", "tools", "layers", "icp", "pipeline", "jobspy", "maps", "harvester", "uv", "scraping"],
+    synonyms: ["crm", "tools", "layers", "icp", "pipeline", "job boards", "maps", "domain lookup", "runtime", "research"],
     when: () => true,
   },
   {

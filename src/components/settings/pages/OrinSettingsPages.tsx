@@ -295,7 +295,13 @@ export function OrinEmailLinkedInPage() {
                 {accounts.length > 0 && (
                   <div className="flex flex-wrap gap-2 px-4 pb-3">
                     {accounts.map((acc) => {
-                      const display = acc.alias?.trim() || acc.id;
+                      const rawAlias = acc.alias?.trim() || "";
+                      const looksOpaque = /^(?:[0-9a-f]{8}-[0-9a-f-]{27}|ca_[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{20,})$/u.test(rawAlias);
+                      const display = rawAlias && !looksOpaque
+                        ? rawAlias
+                        : accounts.length > 1
+                          ? `${provider.label} (${acc.id.slice(0, 6)})`
+                          : `${provider.label} account`;
                       const busyKey = `${provider.slug}:${acc.id}`;
                       const removing = disconnecting === busyKey;
                       return (

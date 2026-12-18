@@ -806,7 +806,20 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
     if (!r.ok || result === null) return { text: String(r.body.error ?? `CRM tool ${name} failed (HTTP ${r.status}).`), isError: true };
     const content: unknown[] = Array.isArray(result.content) ? result.content as unknown[] : [];
     const text = content.map((part) => jsonRecord(part) && part.type === "text" && typeof part.text === "string" ? part.text : "").filter(Boolean).join("\n");
-    return { text: text || "The CRM tool returned no text.", ...(result.isError === true ? { isError: true } : {}) };
+    let structuredText = "";
+    if (result.structuredContent !== undefined && result.structuredContent !== null) {
+      try {
+        const serialized = JSON.stringify(result.structuredContent);
+        const limit = 16_000;
+        structuredText = serialized.length > limit
+          ? `${serialized.slice(0, limit)}...[truncated ${serialized.length - limit} chars]`
+          : serialized;
+      } catch {
+        structuredText = "";
+      }
+    }
+    const combined = [text, structuredText].filter(Boolean).join("\n\n");
+    return { text: combined || "The CRM tool returned no text.", ...(result.isError === true ? { isError: true } : {}) };
   }
   if (name === "mcp_server") {
     const r = await apiResponse("/api/internal/mcp-servers", { method: "POST", body: JSON.stringify(args) });

@@ -9,6 +9,7 @@ export interface IcpProfile {
   offer: string;
   valueProp: string;
   triggers: string[];
+  exclusions?: string[];
   notes?: string;
   updatedAt: string;
 }

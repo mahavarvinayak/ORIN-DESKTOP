@@ -94,6 +94,40 @@ export interface BrokerConnectedAccount {
   alias?: string;
 }
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/u;
+const OPAQUE_ID_RE = /^(?:[0-9a-f]{8}-[0-9a-f-]{27}|ca_[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{20,})$/u;
+const LABEL_KEYS = ["email", "member_email", "memberEmail", "accountEmail", "account_email", "userEmail", "user_email", "alias", "username", "displayName", "display_name", "name"] as const;
+const NESTED_KEYS = ["state", "val", "data", "connectionParams", "connection_params", "metadata", "user", "account", "profile"] as const;
+
+/** Extracts the best human-readable label (preferring an email address) from a connected-account payload. */
+export function extractConnectedAccountLabel(item: Record<string, unknown>): string {
+  const queue: Array<{ obj: Record<string, unknown>; depth: number }> = [{ obj: item, depth: 0 }];
+  const seen = new Set<object>();
+  let fallback = "";
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (seen.has(current.obj) || current.depth > 3) continue;
+    seen.add(current.obj);
+    for (const key of LABEL_KEYS) {
+      const raw = current.obj[key];
+      if (typeof raw !== "string") continue;
+      const val = raw.trim();
+      if (!val || OPAQUE_ID_RE.test(val)) continue;
+      if (EMAIL_RE.test(val)) return val;
+      if (!fallback && val.length <= 80 && !/^(?:active|initiated|initializing|pending|gmail|outlook|composio|default)$/iu.test(val)) {
+        fallback = val;
+      }
+    }
+    for (const key of NESTED_KEYS) {
+      const child = current.obj[key];
+      if (child && typeof child === "object" && !Array.isArray(child)) {
+        queue.push({ obj: child as Record<string, unknown>, depth: current.depth + 1 });
+      }
+    }
+  }
+  return fallback;
+}
+
 export type BrokerServicesMap = Record<string, {
   connected: boolean;
   pending: boolean;
@@ -116,7 +150,7 @@ export async function listConnectedEmailViaCloudBroker(
     });
     if (!res.ok) return { configured: true, services: {} };
     const body = (await res.json().catch(() => null)) as {
-      items?: Array<{
+      items?: Array<Record<string, unknown> & {
         id?: string;
         status?: string;
         toolkit?: { slug?: string } | string;
@@ -133,14 +167,16 @@ export async function listConnectedEmailViaCloudBroker(
       ).toLowerCase();
       if (!slug) continue;
       const status = String(item.status ?? "ACTIVE").toUpperCase();
+      const label = extractConnectedAccountLabel(item);
       const entry = services[slug] ?? { connected: false, pending: false, status: "not_connected", accounts: [] };
       entry.accounts.push({
         id: String(item.id ?? slug),
         status,
-        ...(item.alias ? { alias: item.alias } : {}),
+        ...(label ? { alias: label } : {}),
       });
       if (status === "ACTIVE") {
         entry.connected = true;
+        entry.pending = false;
         entry.status = "ACTIVE";
       } else if (!entry.connected && /^(INITIATED|INITIALIZING|PENDING)$/.test(status)) {
         entry.pending = true;

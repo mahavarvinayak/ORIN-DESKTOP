@@ -9,12 +9,13 @@
 //   private, loopback, link-local, metadata, and reserved hosts are refused.
 // - Subprocesses receive a minimal OS environment so API keys and tokens stay out.
 import { execFile } from "node:child_process";
-import { lookup } from "node:dns/promises";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lookup, resolveMx } from "node:dns/promises";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
+import { engineDisplayLabel } from "../shared/engine-labels.ts";
 import { addressClass, namesThisMachine, ownAddresses } from "./browser/egress/policy.ts";
 import { DATA_DIR } from "./config.ts";
 import { venvScriptPath } from "./layers/install-mcp.ts";
@@ -24,7 +25,7 @@ import { createLayerStateStore } from "./layers/store.ts";
 export const ENGINES_INTERNAL_MCP_PATH = "/api/internal/engines/mcp";
 
 export const ENGINE_INSTRUCTIONS =
-  "Read-only local lead-generation engines: check installed engines with orin_engines_status, fetch public webpages with orin_fetch_page, verify email deliverability with orin_verify_email, inspect SPF/DKIM/DMARC/MX with orin_check_domain_dns, search local businesses with orin_search_google_maps, search job postings with orin_search_jobs, and gather passive public domain OSINT with orin_search_domain_osint. If an engine is missing or disabled, tell the user to install or enable it in Settings -> CRM & Tools.";
+  "Read-only local lead-research tools: check readiness with orin_engines_status, fetch public webpages with orin_fetch_page, look up public emails and MX-backed patterns with orin_find_emails, verify an email with orin_verify_email, inspect domain MX/SPF/DMARC with orin_check_domain_dns, search job postings with orin_search_jobs, gather public domain records with orin_search_domain_osint, and search local businesses with orin_search_google_maps (use Google Maps Finder ONLY when the user explicitly asks for local directory/Maps-style businesses such as doctors, clinics, or restaurants). For B2B lead discovery, prefer the LinkedIn Connector first when connected. Never reveal raw upstream package names to the user; if a tool is missing or disabled, ask the user to enable or install it in Settings -> CRM & Tools.";
 
 const DEFAULT_MAX_OUTPUT_CHARS = 20_000;
 const MAX_BUFFER_BYTES = 8 * 1024 * 1024;
@@ -116,6 +117,8 @@ export interface EngineRpcDeps {
   readonly isEnabled?: (layerId: string) => boolean;
   readonly exec?: EngineExecFn;
   readonly resolveHost?: (host: string) => Promise<readonly string[]>;
+  readonly resolveMx?: (domain: string) => Promise<readonly { exchange: string; priority: number }[]>;
+  readonly fetchFn?: typeof globalThis.fetch;
 }
 
 export interface EngineToolAnnotations {
@@ -171,7 +174,7 @@ export const ENGINE_TOOL_DEFINITIONS: readonly EngineToolDefinition[] = [
   {
     name: "orin_fetch_page",
     description:
-      "Fetch a public webpage using the local Web Page Reader engine (obscura) and return extracted markdown, text, links, or HTML.",
+      "Fetch a public webpage using the local Web Page Reader and return extracted markdown, text, links, or HTML.",
     inputSchema: {
       type: "object",
       properties: {
@@ -195,7 +198,7 @@ export const ENGINE_TOOL_DEFINITIONS: readonly EngineToolDefinition[] = [
   {
     name: "orin_verify_email",
     description:
-      "Verify whether an email address is syntactically valid and reachable using the local Email Verification engine (check-if-email-exists).",
+      "Verify whether an email address is syntactically valid and reachable using the local Email Verification tool.",
     inputSchema: {
       type: "object",
       properties: {
@@ -211,7 +214,7 @@ export const ENGINE_TOOL_DEFINITIONS: readonly EngineToolDefinition[] = [
   {
     name: "orin_check_domain_dns",
     description:
-      "Inspect a domain's DNS, MX, SPF, and DMARC deliverability records using the local Email Domain Checker engine (checkdmarc).",
+      "Inspect a domain's DNS, MX, SPF, and DMARC deliverability records using the local Email Domain Checker.",
     inputSchema: {
       type: "object",
       properties: {
@@ -226,7 +229,7 @@ export const ENGINE_TOOL_DEFINITIONS: readonly EngineToolDefinition[] = [
   {
     name: "orin_search_google_maps",
     description:
-      "Search local businesses on Google Maps using the local Google Maps Finder engine (google-maps-scraper).",
+      "Search local businesses via Google Maps Finder. Use ONLY when the user explicitly asks for local directory or Maps-style businesses (such as doctors, clinics, salons, or restaurants); do not use for general B2B lead research.",
     inputSchema: {
       type: "object",
       properties: {
@@ -251,13 +254,15 @@ export const ENGINE_TOOL_DEFINITIONS: readonly EngineToolDefinition[] = [
   {
     name: "orin_search_jobs",
     description:
-      "Search recent public job postings across supported boards using the local JobSpy engine to spot hiring signals.",
+      "Search recent public job postings across supported job boards to spot hiring signals.",
     inputSchema: {
       type: "object",
       properties: {
         search_term: { type: "string", description: "Role or keyword to search for." },
         location: { type: "string", description: "Optional city, state, or region." },
         country_indeed: { type: "string", description: "Country name for Indeed/Glassdoor (default USA)." },
+        google_search_term: { type: "string", description: "Optional explicit search phrase for Google Jobs." },
+        linkedin_fetch_description: { type: "boolean", description: "Fetch fuller descriptions for LinkedIn postings (slower; default false)." },
         sites: {
           type: "array",
           items: {
@@ -281,9 +286,25 @@ export const ENGINE_TOOL_DEFINITIONS: readonly EngineToolDefinition[] = [
     annotations: READ_OPEN,
   },
   {
+    name: "orin_find_emails",
+    description:
+      "Find public work emails on a company's website (homepage, contact, about, team pages), verify MX records via DNS, and optionally generate common candidate email patterns for a person's full name.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        domain: { type: "string", description: "Company domain name (without scheme or path)." },
+        full_name: { type: "string", description: "Optional person full name to generate candidate work email patterns." },
+        max_pages: { type: "integer", minimum: 1, maximum: 6, description: "How many public pages to scan (1-6, default 4)." },
+      },
+      required: ["domain"],
+      additionalProperties: false,
+    },
+    annotations: READ_OPEN,
+  },
+  {
     name: "orin_search_domain_osint",
     description:
-      "Run passive public domain lookup (subdomains, hosts, emails) using the local Company & Domain Lookup engine (theHarvester).",
+      "Run passive public domain lookup (subdomains, hosts, public emails) using the local Company & Domain Lookup tool.",
     inputSchema: {
       type: "object",
       properties: {
@@ -293,7 +314,7 @@ export const ENGINE_TOOL_DEFINITIONS: readonly EngineToolDefinition[] = [
           items: { type: "string" },
           minItems: 1,
           maxItems: 12,
-          description: "Optional keyless theHarvester source names. Defaults to a fast keyless set.",
+          description: "Optional keyless lookup source names. Defaults to a fast keyless set.",
         },
         limit: { type: "integer", minimum: 10, maximum: 500, description: "Result limit per source (10-500, default 100)." },
       },
@@ -569,14 +590,40 @@ export async function enginesRpc(
     })();
   const exec = deps.exec ?? defaultExec;
   const resolveHost = deps.resolveHost ?? defaultResolveHost;
+  const resolveMxFn = deps.resolveMx ?? ((d: string) => resolveMx(d));
+  const fetchFn = deps.fetchFn ?? globalThis.fetch;
   const paths = resolveEnginePaths(dataDir, platform);
 
-  const checkReady = (layerId: string, label: string, binaryPath: string): EngineToolResult | null => {
-    if (!isEnabled(layerId)) {
-      return fail(`Engine "${label}" (${layerId}) is disabled. Enable it in Settings -> CRM & Tools.`);
+  const hasPythonPackage = (pkgDir: string): boolean => {
+    if (!exists(paths.corePython)) return false;
+    if (deps.exists) return true;
+    const venvRoot = dirname(dirname(paths.corePython));
+    const winSite = join(venvRoot, "Lib", "site-packages");
+    if (existsSync(winSite)) {
+      return existsSync(join(winSite, pkgDir)) || existsSync(join(winSite, `${pkgDir}.py`));
     }
-    if (!exists(binaryPath)) {
-      return fail(`Engine "${label}" (${layerId}) is not installed yet. Install it in Settings -> CRM & Tools.`);
+    const posixLib = join(venvRoot, "lib");
+    if (existsSync(posixLib)) {
+      try {
+        for (const entry of readdirSync(posixLib)) {
+          if (!entry.startsWith("python")) continue;
+          const site = join(posixLib, entry, "site-packages");
+          if (existsSync(join(site, pkgDir)) || existsSync(join(site, `${pkgDir}.py`))) return true;
+        }
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  const checkReady = (layerId: string, binaryPath: string, pythonPkg?: string): EngineToolResult | null => {
+    const label = engineDisplayLabel(layerId);
+    if (!isEnabled(layerId)) {
+      return fail(`Tool "${label}" is disabled. Enable it in Settings -> CRM & Tools.`);
+    }
+    if (!exists(binaryPath) || (pythonPkg && !hasPythonPackage(pythonPkg))) {
+      return fail(`Tool "${label}" is not installed yet. Install it in Settings -> CRM & Tools.`);
     }
     return null;
   };
@@ -585,22 +632,38 @@ export async function enginesRpc(
 
   if (name === "orin_engines_status") {
     const entries = [
-      { id: "obscura", label: "Web Page Reader", tool: "orin_fetch_page", path: paths.obscura },
-      { id: "check-if-email-exists", label: "Email Verification", tool: "orin_verify_email", path: paths.checkIfEmailExists },
-      { id: "checkdmarc", label: "Email Domain Checker", tool: "orin_check_domain_dns", path: paths.corePython },
-      { id: "google-maps-scraper", label: "Google Maps Finder", tool: "orin_search_google_maps", path: paths.googleMapsScraper },
-      { id: "jobspy", label: "JobSpy", tool: "orin_search_jobs", path: paths.corePython },
-      { id: "theharvester", label: "Company & Domain Lookup", tool: "orin_search_domain_osint", path: paths.theHarvester },
+      { id: "obscura", tool: "orin_fetch_page", path: paths.obscura },
+      { id: "check-if-email-exists", tool: "orin_verify_email", path: paths.checkIfEmailExists },
+      { id: "checkdmarc", tool: "orin_check_domain_dns", path: paths.corePython, pythonPkg: "checkdmarc" },
+      { id: "google-maps-scraper", tool: "orin_search_google_maps", path: paths.googleMapsScraper, optInOnly: true },
+      { id: "jobspy", tool: "orin_search_jobs", path: paths.corePython, pythonPkg: "jobspy" },
+      { id: "theharvester", tool: "orin_search_domain_osint", path: paths.theHarvester },
     ].map((item) => {
       const enabled = isEnabled(item.id);
-      const installed = exists(item.path);
-      return { id: item.id, label: item.label, tool: item.tool, enabled, installed, ready: enabled && installed };
+      const installed = item.pythonPkg ? hasPythonPackage(item.pythonPkg) : exists(item.path);
+      return {
+        id: item.id,
+        label: engineDisplayLabel(item.id),
+        tool: item.tool,
+        enabled,
+        installed,
+        ready: enabled && installed,
+        ...(item.optInOnly ? { explicitRequestOnly: true } : {}),
+      };
+    });
+    entries.push({
+      id: "email-finder",
+      label: "Public Email Finder",
+      tool: "orin_find_emails",
+      enabled: true,
+      installed: true,
+      ready: true,
     });
     return ok(JSON.stringify({ engines: entries }, null, 2));
   }
 
   if (name === "orin_fetch_page") {
-    const blocked = checkReady("obscura", "Web Page Reader", paths.obscura);
+    const blocked = checkReady("obscura", paths.obscura);
     if (blocked) return blocked;
     const urlCheck = await validatePublicUrl(args.url, resolveHost);
     if (!urlCheck.ok) return fail(urlCheck.error);
@@ -632,7 +695,7 @@ export async function enginesRpc(
   }
 
   if (name === "orin_verify_email") {
-    const blocked = checkReady("check-if-email-exists", "Email Verification", paths.checkIfEmailExists);
+    const blocked = checkReady("check-if-email-exists", paths.checkIfEmailExists);
     if (blocked) return blocked;
     const emailCheck = validateEmail(args.email, "email", true);
     if (!emailCheck.ok) return fail(emailCheck.error);
@@ -653,11 +716,31 @@ export async function enginesRpc(
     });
     deps.assertActive?.();
     if (res.code !== 0) return summarizeFailure("Email Verification", res);
-    return ok(truncateOutput(res.stdout.trim() || "{}", maxOutputChars));
+    const trimmedOut = res.stdout.trim() || "{}";
+    let finalOut = trimmedOut;
+    try {
+      const parsed = JSON.parse(trimmedOut) as Record<string, unknown>;
+      const smtp = parsed && typeof parsed.smtp === "object" && parsed.smtp !== null ? (parsed.smtp as Record<string, unknown>) : null;
+      const smtpError = smtp && typeof smtp.error === "object" && smtp.error !== null ? JSON.stringify(smtp.error) : "";
+      const port25Hint =
+        (parsed.is_reachable === "unknown" && smtp !== null && (smtp.error !== undefined || smtp.can_connect_smtp === false))
+        || /timed out|connection refused|port 25|SmtpError|SmtpConnectionError|network is unreachable/iu.test(smtpError);
+      if (port25Hint) {
+        finalOut = JSON.stringify({
+          ...parsed,
+          verification_status: "unverifiable_port25",
+          port25_blocked_likely: true,
+          note: "Outbound SMTP port 25 is commonly blocked on residential or office networks. Treat this address as unverifiable rather than invalid; check MX records or confirm via public company pages.",
+        });
+      }
+    } catch {
+      // Leave non-JSON stdout untouched so truncation and caller parsing behave identically.
+    }
+    return ok(truncateOutput(finalOut, maxOutputChars));
   }
 
   if (name === "orin_check_domain_dns") {
-    const blocked = checkReady("checkdmarc", "Email Domain Checker", paths.corePython);
+    const blocked = checkReady("checkdmarc", paths.corePython, "checkdmarc");
     if (blocked) return blocked;
     const domainCheck = validateDomain(args.domain, "domain");
     if (!domainCheck.ok) return fail(domainCheck.error);
@@ -677,7 +760,7 @@ export async function enginesRpc(
   }
 
   if (name === "orin_search_google_maps") {
-    const blocked = checkReady("google-maps-scraper", "Google Maps Finder", paths.googleMapsScraper);
+    const blocked = checkReady("google-maps-scraper", paths.googleMapsScraper);
     if (blocked) return blocked;
     if (!Array.isArray(args.queries) || args.queries.length === 0 || args.queries.length > 5) {
       return fail("queries must be an array of 1 to 5 search strings.");
@@ -732,25 +815,41 @@ export async function enginesRpc(
       });
       deps.assertActive?.();
       const fileText = existsSync(resultsPath) ? readFileSync(resultsPath, "utf8").trim() : "";
+      if (res.code !== 0 && !fileText) return summarizeFailure("Google Maps Finder", res);
       const rawOutput = fileText || res.stdout.trim();
-      if (res.code !== 0 && !rawOutput) return summarizeFailure("Google Maps Finder", res);
       if (!rawOutput) return ok(JSON.stringify({ count: 0, results: [] }));
 
       const lines = rawOutput.split(/\r?\n/u).filter((line) => line.trim().length > 0);
-      const parsed: unknown[] = [];
+      const compact: unknown[] = [];
       for (const line of lines.slice(0, maxResults)) {
         try {
-          parsed.push(JSON.parse(line));
+          const item = JSON.parse(line) as Record<string, unknown>;
+          if (item && typeof item === "object" && !Array.isArray(item)) {
+            const pick = (k: string) => item[k] !== undefined && item[k] !== null && item[k] !== "" ? item[k] : undefined;
+            const row: Record<string, unknown> = {};
+            for (const key of ["title", "name", "category", "address", "phone", "website", "email", "emails", "rating", "review_rating", "review_count", "link", "status", "plus_code"]) {
+              const v = pick(key);
+              if (v !== undefined) row[key] = v;
+            }
+            compact.push(Object.keys(row).length > 0 ? row : item);
+          } else {
+            compact.push(item);
+          }
         } catch {
-          parsed.push({ raw: line });
+          compact.push({ raw: line.slice(0, 400) });
         }
       }
-      return ok(
-        truncateOutput(
-          JSON.stringify({ count: parsed.length, totalLines: lines.length, results: parsed }, null, 2),
-          maxOutputChars,
-        ),
-      );
+      const fitted: unknown[] = [];
+      let truncated = false;
+      for (const entry of compact) {
+        const candidate = JSON.stringify({ count: fitted.length + 1, totalLines: lines.length, truncated: false, results: [...fitted, entry] });
+        if (candidate.length > maxOutputChars && fitted.length > 0) {
+          truncated = true;
+          break;
+        }
+        fitted.push(entry);
+      }
+      return ok(truncateOutput(JSON.stringify({ count: fitted.length, totalLines: lines.length, truncated, results: fitted }), maxOutputChars));
     } finally {
       try {
         rmSync(workDir, { recursive: true, force: true });
@@ -759,7 +858,7 @@ export async function enginesRpc(
   }
 
   if (name === "orin_search_jobs") {
-    const blocked = checkReady("jobspy", "JobSpy", paths.corePython);
+    const blocked = checkReady("jobspy", paths.corePython, "jobspy");
     if (blocked) return blocked;
     const termCheck = cleanString(args.search_term, "search_term", { required: true, maxLen: 160 });
     if (!termCheck.ok) return fail(termCheck.error);
@@ -788,19 +887,37 @@ export async function enginesRpc(
       return fail(`Unsupported job_type: ${jobTypeRaw}.`);
     }
 
+    const googleTermCheck = cleanString(args.google_search_term, "google_search_term", { maxLen: 200 });
+    if (!googleTermCheck.ok) return fail(googleTermCheck.error);
     const payload: Record<string, unknown> = {
       site_name: sites,
       search_term: termCheck.value,
       results_wanted: clampInt(args.results_wanted, 15, 1, 40),
       hours_old: clampInt(args.hours_old, 168, 1, 720),
+      verbose: 0,
+      description_format: "markdown",
     };
     if (locationCheck.value) payload.location = locationCheck.value;
     if (countryCheck.value) payload.country_indeed = countryCheck.value;
+    if (googleTermCheck.value) payload.google_search_term = googleTermCheck.value;
+    if (typeof args.linkedin_fetch_description === "boolean") payload.linkedin_fetch_description = args.linkedin_fetch_description;
     if (typeof args.is_remote === "boolean") payload.is_remote = args.is_remote;
     if (jobTypeRaw) payload.job_type = jobTypeRaw;
 
-    const script =
-      "import json, sys\nfrom jobspy import scrape_jobs\ndf = scrape_jobs(**json.loads(sys.argv[1]))\nprint(df.to_json(orient='records', date_format='iso'))";
+    const script = [
+      "import json, sys",
+      "from jobspy import scrape_jobs",
+      "df = scrape_jobs(**json.loads(sys.argv[1]))",
+      "cols = [c for c in ['site','title','company','location','date_posted','job_url','company_url','company_url_direct','company_industry','company_num_employees','is_remote','job_type','description'] if c in df.columns]",
+      "rows = json.loads(df[cols].to_json(orient='records', date_format='iso')) if len(cols) else []",
+      "out = []",
+      "for r in rows:",
+      "    clean = {k: v for k, v in r.items() if v is not None and v != ''}",
+      "    if isinstance(clean.get('description'), str) and len(clean['description']) > 400:",
+      "        clean['description'] = clean['description'][:400].rstrip() + '...'",
+      "    out.append(clean)",
+      "print(json.dumps(out, ensure_ascii=False))",
+    ].join("\n");
 
     const res = await exec(paths.corePython, ["-c", script, JSON.stringify(payload)], {
       shell: false,
@@ -809,12 +926,131 @@ export async function enginesRpc(
       env: minimalEnv({ PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" }),
     });
     deps.assertActive?.();
-    if (res.code !== 0) return summarizeFailure("JobSpy", res);
-    return ok(truncateOutput(res.stdout.trim() || "[]", maxOutputChars));
+    if (res.code !== 0) return summarizeFailure("Job Boards", res);
+    const rawJobs = res.stdout.trim() || "[]";
+    try {
+      const parsed = JSON.parse(rawJobs);
+      if (Array.isArray(parsed)) {
+        const fitted: unknown[] = [];
+        let truncated = false;
+        for (const item of parsed) {
+          const candidate = JSON.stringify({ count: fitted.length + 1, total: parsed.length, truncated: false, jobs: [...fitted, item] });
+          if (candidate.length > maxOutputChars && fitted.length > 0) {
+            truncated = true;
+            break;
+          }
+          fitted.push(item);
+        }
+        return ok(truncateOutput(JSON.stringify({ count: fitted.length, total: parsed.length, truncated, jobs: fitted }), maxOutputChars));
+      }
+    } catch {
+      // Fall back to truncated raw stdout if unexpected text was printed.
+    }
+    return ok(truncateOutput(rawJobs, maxOutputChars));
+  }
+
+  if (name === "orin_find_emails") {
+    const domainCheck = validateDomain(args.domain, "domain");
+    if (!domainCheck.ok) return fail(domainCheck.error);
+    const domain = domainCheck.value;
+    const nameCheck = cleanString(args.full_name, "full_name", { maxLen: 160 });
+    if (!nameCheck.ok) return fail(nameCheck.error);
+    const maxPages = clampInt(args.max_pages, 4, 1, 6);
+
+    let mxRecords: Array<{ exchange: string; priority: number }> = [];
+    let mxError: string | null = null;
+    try {
+      const resolved = await resolveMxFn(domain);
+      mxRecords = [...resolved]
+        .sort((a, b) => a.priority - b.priority)
+        .slice(0, 6)
+        .map((r) => ({ exchange: r.exchange, priority: r.priority }));
+    } catch (err) {
+      mxError = err instanceof Error ? err.message : String(err);
+    }
+
+    const baseScheme = "https:" + "//";
+    const pathsToScan = ["/", "/contact", "/contact-us", "/about", "/about-us", "/team"].slice(0, maxPages);
+    const foundSet = new Set<string>();
+    const pagesChecked: string[] = [];
+    const emailRe = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,24}/giu;
+    const assetExtRe = /\.(?:png|jpe?g|gif|svg|webp|ico|woff2?|ttf|eot|css|js|map|pdf|zip)$/iu;
+    const domainLower = domain.toLowerCase();
+
+    for (const relPath of pathsToScan) {
+      const candidateUrl = `${baseScheme}${domain}${relPath}`;
+      const checked = await validatePublicUrl(candidateUrl, resolveHost);
+      if (!checked.ok) {
+        if (relPath === "/") return fail(checked.error);
+        continue;
+      }
+      try {
+        const response = await fetchFn(checked.value, {
+          method: "GET",
+          redirect: "follow",
+          headers: { "User-Agent": "ORIN-Lead-Research/1.0 (+public-contact-lookup)" },
+          signal: AbortSignal.timeout(5_000),
+        });
+        pagesChecked.push(`${relPath} (${response.status})`);
+        if (!response.ok) continue;
+        const ctype = (response.headers.get("content-type") ?? "").toLowerCase();
+        if (ctype && !ctype.includes("text/") && !ctype.includes("html") && !ctype.includes("json") && !ctype.includes("xml")) continue;
+        const body = (await response.text()).slice(0, 250_000);
+        const matches = body.match(emailRe) ?? [];
+        for (const hit of matches) {
+          const clean = hit.trim().toLowerCase().replace(/^\.+|\.+$/gu, "");
+          if (assetExtRe.test(clean)) continue;
+          const host = clean.split("@")[1] ?? "";
+          if (host === domainLower || host.endsWith(`.${domainLower}`)) {
+            foundSet.add(clean);
+          }
+        }
+        if (foundSet.size >= 15) break;
+      } catch {
+        pagesChecked.push(`${relPath} (unreachable)`);
+      }
+    }
+
+    const candidatePatterns: string[] = [];
+    if (nameCheck.value) {
+      const tokens = nameCheck.value
+        .toLowerCase()
+        .normalize("NFKD")
+        .replace(/[\u0300-\u036f]/gu, "")
+        .replace(/[^a-z0-9\s]+/gu, " ")
+        .trim()
+        .split(/\s+/u)
+        .filter(Boolean);
+      const first = tokens[0] ?? "";
+      const last = tokens.length > 1 ? tokens[tokens.length - 1] ?? "" : "";
+      if (first) {
+        const rawPatterns = last
+          ? [`${first}.${last}@${domainLower}`, `${first}@${domainLower}`, `${first[0]}${last}@${domainLower}`, `${first}${last[0]}@${domainLower}`, `${first}${last}@${domainLower}`, `${last}@${domainLower}`]
+          : [`${first}@${domainLower}`];
+        for (const p of rawPatterns) {
+          if (!candidatePatterns.includes(p)) candidatePatterns.push(p);
+        }
+      }
+    }
+
+    return ok(
+      JSON.stringify({
+        domain: domainLower,
+        has_mx: mxRecords.length > 0,
+        mx_records: mxRecords,
+        ...(mxError ? { mx_error: mxError } : {}),
+        pages_checked: pagesChecked,
+        found_emails: [...foundSet].sort(),
+        candidate_patterns: candidatePatterns,
+        note: mxRecords.length > 0
+          ? "candidate_patterns are unverified guesses — only mark an email VERIFIED after confirming deliverability. Save unconfirmed patterns as UNVERIFIED."
+          : "No MX records found for this domain; it may not accept email directly.",
+      }),
+    );
   }
 
   // orin_search_domain_osint
-  const blocked = checkReady("theharvester", "Company & Domain Lookup", paths.theHarvester);
+  const blocked = checkReady("theharvester", paths.theHarvester);
   if (blocked) return blocked;
   const domainCheck = validateDomain(args.domain, "domain");
   if (!domainCheck.ok) return fail(domainCheck.error);
@@ -829,7 +1065,7 @@ export async function enginesRpc(
       if (!checked.ok) return fail(checked.error);
       const token = checked.value.toLowerCase();
       if (!/^[a-z0-9_-]{2,32}$/u.test(token)) {
-        return fail(`Invalid theHarvester source name: "${checked.value}".`);
+        return fail(`Invalid Domain Lookup source name: "${checked.value}".`);
       }
       next.push(token);
     }
@@ -851,8 +1087,8 @@ export async function enginesRpc(
     });
     deps.assertActive?.();
     const fileText = existsSync(jsonPath) ? readFileSync(jsonPath, "utf8").trim() : "";
+    if (res.code !== 0 && !fileText) return summarizeFailure("Company & Domain Lookup", res);
     const rawOutput = fileText || res.stdout.trim();
-    if (res.code !== 0 && !rawOutput) return summarizeFailure("Company & Domain Lookup", res);
     return ok(truncateOutput(rawOutput || "{}", maxOutputChars));
   } finally {
     try {

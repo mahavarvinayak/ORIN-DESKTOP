@@ -1,3 +1,4 @@
+import { engineDisplayLabel } from "../../../shared/engine-labels";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   AlertCircle,
@@ -92,7 +93,7 @@ const SHOWCASE_SLIDES: ShowcaseSlide[] = [
     eyebrow: "05 / EMAIL + LINKEDIN CO-PILOT",
     title: "Email-First Outbound Engine",
     subtitle:
-      "Verify profiles in read-only mode via LinkedIn MCP, draft manual-copy connection notes, and send from any email inbox via SMTP/IMAP or 1-click OAuth.",
+      "Verify profiles in read-only mode via LinkedIn Connector, draft manual-copy connection notes, and send from any email inbox via SMTP/IMAP or 1-click sign-in.",
     metricLabel: "OUTBOUND CHANNELS",
     metricValue: "Email + LI Co-Pilot",
     badge: "Deliverability Guard",
@@ -101,11 +102,11 @@ const SHOWCASE_SLIDES: ShowcaseSlide[] = [
 
 const FALLBACK_LAYERS: LayerRow[] = [
   { id: "core", name: "ORIN Core Runtime", kind: "runtime", version: "1.0", status: "enabled", health: "unknown", enabled: true },
-  { id: "uv", name: "UV Python Toolchain", kind: "runtime", version: "1.0", status: "enabled", health: "unknown", enabled: true },
-  { id: "crm-engine", name: "Local SQLite CRM Engine", kind: "engine", version: "1.0", status: "enabled", health: "unknown", enabled: true },
+  { id: "uv", name: "Python Runtime", kind: "runtime", version: "1.0", status: "enabled", health: "unknown", enabled: true },
+  { id: "crm-engine", name: "Local CRM Storage", kind: "engine", version: "1.0", status: "enabled", health: "unknown", enabled: true },
   { id: "skill-router", name: "334-Skill Auto-Router", kind: "skills", version: "1.0", status: "enabled", health: "unknown", enabled: true },
-  { id: "linkedin-mcp", name: "LinkedIn MCP Bridge", kind: "mcp", version: "1.0", status: "enabled", health: "unknown", enabled: true },
-  { id: "email-engine", name: "Universal Email & Composio", kind: "outreach", version: "1.0", status: "enabled", health: "unknown", enabled: true },
+  { id: "linkedin-mcp", name: "LinkedIn Connector", kind: "mcp", version: "1.0", status: "enabled", health: "unknown", enabled: true },
+  { id: "email-engine", name: "Email Connections", kind: "outreach", version: "1.0", status: "enabled", health: "unknown", enabled: true },
 ];
 
 const SLIDE_INTERVAL_MS = 6500;
@@ -817,7 +818,7 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
                 return (
                   <div
                     key={layer.id}
-                    title={err ? `${layer.name}: ${layer.error}` : layer.name}
+                    title={err ? `${engineDisplayLabel(layer.id, layer.name)}: ${layer.error}` : engineDisplayLabel(layer.id, layer.name)}
                     className={cn(
                       "flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[10.5px]",
                       err
@@ -837,7 +838,7 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
                       <Circle className="size-2.5 shrink-0 text-slate-600" />
                     )}
                     <span className={cn("truncate", done ? "text-slate-200" : err ? "text-rose-200" : "text-slate-400")}>
-                      {layer.name}
+                      {engineDisplayLabel(layer.id, layer.name)}
                     </span>
                   </div>
                 );

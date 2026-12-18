@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Loader2, TriangleAlert } from "lucide-react";
 
 import { t } from "@/lib/i18n";
+import { engineDisplayLabel } from "../../../shared/engine-labels";
 import type { LocaleKey } from "@/locales";
 import {
   fetchLayers,
@@ -163,13 +164,14 @@ export function LayersSection() {
     const installing = state === "provision" || layer.installing === true;
     const provisioned = provisioning[layer.id] === true || installing;
     const isInstalled = layer.installed === true || layer.health === "ready";
+    const displayName = engineDisplayLabel(layer.id, layer.name);
     return (
       <SettingRow
         key={layer.id}
-        title={layer.name}
+        title={displayName}
         subtitle={`${formatLayerKind(layer.kind)} · ${formatLayerVersion(layer.version)}`}
         message={error
-          ? <span role="alert" className="text-danger">{t("settings.layers.error.action", { name: layer.name, message: error })}</span>
+          ? <span role="alert" className="text-danger">{t("settings.layers.error.action", { name: displayName, message: error })}</span>
           : provisioned
             ? <span role="status">{t("settings.layers.provisioning")}</span>
             : <span className="flex flex-wrap items-center gap-1.5">
@@ -180,7 +182,7 @@ export function LayersSection() {
         <Switch
           checked={layer.enabled}
           disabled={state !== undefined}
-          aria-label={t(layer.enabled ? "settings.layers.disable" : "settings.layers.enable", { name: layer.name })}
+          aria-label={t(layer.enabled ? "settings.layers.disable" : "settings.layers.enable", { name: displayName })}
           onClick={() => toggle(layer)}
         />
         <button type="button" className="ui-button ui-button-sm" disabled={state !== undefined || provisioned} onClick={() => install(layer)}>
@@ -219,7 +221,7 @@ export function LayersSection() {
       </SettingsRows>
       <ConfirmDialog
         open={confirmingLayer !== undefined}
-        title={t("settings.layers.uninstallTitle", { name: confirmingLayer?.name ?? "" })}
+        title={t("settings.layers.uninstallTitle", { name: confirmingLayer ? engineDisplayLabel(confirmingLayer.id, confirmingLayer.name) : "" })}
         body={t("settings.layers.uninstallBody")}
         confirmLabel={t("settings.layers.uninstall")}
         tone="danger"
