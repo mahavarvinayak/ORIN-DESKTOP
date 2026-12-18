@@ -20,6 +20,9 @@ export const OBFUSCATOR_OPTIONS = {
 // obfuscator cannot handle stays readable but working; every other chunk must
 // succeed.
 export const WORKER_CHUNK = /\.worker-[^/\\]+\.js$/;
+// Third-party vendor bundles and locale tables are open-source and massive;
+// obfuscating them inflates startup parse time without protecting app logic.
+export const VENDOR_OR_LOCALE_CHUNK = /^(?:vendor|locale)-[^/\\]+\.js$/;
 
 export function obfuscateSource(source, options = OBFUSCATOR_OPTIONS) {
   return JavaScriptObfuscator.obfuscate(source, options).getObfuscatedCode();
@@ -29,6 +32,10 @@ export function hardenRenderer({ assetsDir, log = () => {} }) {
   const result = { obfuscated: [], skipped: [], failed: [] };
   const files = readdirSync(assetsDir).filter((name) => name.endsWith(".js")).sort();
   for (const name of files) {
+    if (VENDOR_OR_LOCALE_CHUNK.test(name) || WORKER_CHUNK.test(name)) {
+      result.skipped.push(name);
+      continue;
+    }
     const file = join(assetsDir, name);
     const source = readFileSync(file, "utf8");
     try {

@@ -49,7 +49,7 @@ export function ThreadFoldChevron({ bot }: { bot: FoldBot }) {
 /** Whether one of the rows under the bot carries the selected fill instead of its row (it is unfolded, or the open thread
  * is pinned): not while its blank New thread chat (`drafting`) is open, which has no row of its own yet. */
 export function useFillOnLabel(bot: FillBot, drafting = false): boolean {
-  return ((useThreadsUnfolded(bot.id) && canUnfold(bot)) || openThreadPinned(bot)) && !drafting;
+  return ((useThreadsUnfolded(bot.id) && canUnfold(bot)) || openThreadPinned(bot)) || drafting;
 }
 
 function StatusMark({ row }: { row: LabelRow }) {
@@ -94,7 +94,8 @@ export function SidebarThreadLabels({ bot, selected, drafting = false, rowThread
     return () => window.clearTimeout(timer);
   }, [unfolded, pins]);
   useLayoutEffect(() => { shown.current = { unfolded, rows, more }; });
-  if (!rows.length && !more && !runningMore && !toast && !leaving) return null;
+  const showDraft = drafting;
+  if (!rows.length && !more && !runningMore && !toast && !leaving && !showDraft) return null;
 
   const items = () => Array.from(tree.current?.querySelectorAll<HTMLElement>("[role=treeitem]") ?? []);
   const focusItem = (index: number) => { setFocusAt(index); items()[index]?.focus(); };
@@ -135,7 +136,7 @@ export function SidebarThreadLabels({ bot, selected, drafting = false, rowThread
       document.querySelector<HTMLElement>(`[data-bot-threads-fold="${CSS.escape(bot.id)}"]`)?.focus();
       return;
     }
-    const row = rows[at];
+    const row = rows[showDraft ? at - 1 : at];
     if (!row) return;
     if (event.key === "F2") { event.preventDefault(); startRename(row); }
     else if (event.key === "Delete") { event.preventDefault(); hide(row); }
@@ -149,6 +150,13 @@ export function SidebarThreadLabels({ bot, selected, drafting = false, rowThread
   return <>
     <div ref={tree} id={threadLabelsId(bot.id)} role="tree" aria-label={t("task.namedList", { name: bot.name })} data-thread-labels={bot.id}
       onKeyDown={onKey} className="mb-1 ms-11 me-1 flex flex-col gap-0.5">
+      {showDraft && (
+        <div role="treeitem" aria-level={1} aria-selected={true} aria-current="page"
+          data-thread-drafting={bot.id} tabIndex={0}
+          className={cn(ROW, "animate-msg-in cursor-default bg-raised font-medium text-ink [animation-fill-mode:backwards] motion-reduce:animate-none")}>
+          <span className="min-w-0 flex-1 truncate">New chat</span>
+        </div>
+      )}
       {(leaving?.rows ?? rows).map((row, index) => {
         const title = localizedTaskTitle(row.task.title);
         const gone = leaving?.gone.has(row.task.threadId) === true;

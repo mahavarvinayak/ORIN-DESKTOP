@@ -36,10 +36,12 @@ export function visibleMessages(bot: Pick<Bot, "messages" | "activeLeafId">): Me
 
 /** The conversation a snapshot opens on: the one already open when the snapshot still has it, else the one to resume,
  * else the first bot. */
-export function hydratedSelectedId(selectedId: string, bots: readonly Pick<Bot, "id" | "hidden">[], groups: readonly Pick<Group, "id">[], resumeId: string | undefined): string {
+export function hydratedSelectedId(selectedId: string, bots: readonly Pick<Bot, "id" | "hidden" | "chiefOfStaff">[], groups: readonly Pick<Group, "id">[], resumeId: string | undefined): string {
   const known = (id: string) => bots.some((b) => b.id === id) || groups.some((g) => g.id === id);
   const resumed = resumeId && (bots.some((b) => b.id === resumeId && !b.hidden) || groups.some((g) => g.id === resumeId)) ? resumeId : "";
-  return selectedId && known(selectedId) ? selectedId : resumed || (bots[0]?.id ?? "");
+  const chiefId = bots.find((b) => !b.hidden && b.chiefOfStaff)?.id ?? "";
+  const firstVisible = bots.find((b) => !b.hidden)?.id ?? bots[0]?.id ?? "";
+  return selectedId && known(selectedId) ? selectedId : resumed || chiefId || firstVisible;
 }
 
 export function navigatedSince(

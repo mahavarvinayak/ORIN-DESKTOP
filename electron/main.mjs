@@ -334,9 +334,14 @@ function createMainWindow() {
     },
   });
 
+  const showFallback = setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) mainWindow.show();
+  }, 1500);
   mainWindow.once("ready-to-show", () => {
+    clearTimeout(showFallback);
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
   });
+  mainWindow.once("closed", () => clearTimeout(showFallback));
 
   mainWindow.on("maximize", emitMaximizedState);
   mainWindow.on("unmaximize", emitMaximizedState);

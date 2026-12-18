@@ -2185,10 +2185,14 @@ body {
    (Aurora's field included) shows through. A taller bar (find, a notice) keeps what lies above that stretch hidden.
    Only the bar's controls take the pointer; between them, a click reaches the transcript. */
 .glass-bar[data-chathead-float]::before {
-  content: none;
+  content: "";
+  background: linear-gradient(to bottom, var(--color-app) 0%, var(--color-app) 76%, transparent 100%);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  mask-image: none;
 }
 .glass-scroller[data-top-fade] {
-  --top-fade: 60px;
+  --top-fade: 20px;
   --scroller-top-mask: linear-gradient(to bottom, transparent calc(var(--glass-top, 0px) - var(--top-fade)), #000 var(--glass-top, 0px));
   -webkit-mask-image: var(--scroller-top-mask);
   mask-image: var(--scroller-top-mask);

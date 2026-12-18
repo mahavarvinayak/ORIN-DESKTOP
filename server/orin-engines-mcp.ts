@@ -347,13 +347,22 @@ export function resolveEnginePaths(
   };
 }
 
+function killWin32Tree(pid: number | undefined): void {
+  if (process.platform !== "win32" || !pid || pid <= 1) return;
+  try {
+    execFile("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, timeout: 2000 }, () => {});
+  } catch {}
+}
+
 function defaultExec(
   file: string,
   args: readonly string[],
   options: EngineExecOptions,
 ): Promise<EngineExecResult> {
   return new Promise((resolve) => {
-    execFile(
+    let settled = false;
+    let treeKilled = false;
+    const child = execFile(
       file,
       [...args],
       {
@@ -365,8 +374,12 @@ function defaultExec(
         ...(options.cwd ? { cwd: options.cwd } : {}),
       },
       (error, stdout, stderr) => {
+        if (settled) return;
+        settled = true;
+        if (killTimer) clearTimeout(killTimer);
         const err = error as (NodeJS.ErrnoException & { killed?: boolean; signal?: string }) | null;
-        const timedOut = Boolean(err?.killed && (err.signal === "SIGTERM" || err.code === "ETIMEDOUT"));
+        const timedOut = treeKilled || Boolean(err?.killed && (err.signal === "SIGTERM" || err.code === "ETIMEDOUT"));
+        if (timedOut) killWin32Tree(child.pid);
         const code = typeof err?.code === "number" ? err.code : err ? 1 : 0;
         resolve({
           code,
@@ -376,6 +389,14 @@ function defaultExec(
         });
       },
     );
+    const killTimer = process.platform === "win32" && typeof options.timeoutMs === "number" && options.timeoutMs > 0
+      ? setTimeout(() => {
+          if (settled) return;
+          treeKilled = true;
+          killWin32Tree(child.pid);
+        }, options.timeoutMs + 50)
+      : undefined;
+    killTimer?.unref();
   });
 }
 

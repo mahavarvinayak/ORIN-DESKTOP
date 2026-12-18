@@ -13,7 +13,7 @@ import { MENU_GUTTER, MENU_ICON, MENU_LABEL, MENU_LINE, MENU_NOTE, MENU_ROW, MEN
 import { effortLabel } from "./ModelPicker";
 
 export type SimpleThinking =
-  | { levels: readonly EffortLevel[]; current?: EffortLevel; onPick: (level: EffortLevel) => void; onReset: () => void }
+  | { levels: readonly EffortLevel[]; current?: EffortLevel; disabled?: boolean; onPick: (level: EffortLevel) => void; onReset: () => void }
   | { variants: ReactNode };
 
 export interface SimpleMenuActions {
@@ -183,8 +183,8 @@ function Thinking({ thinking, labelId }: { thinking: SimpleThinking; labelId: st
       <div id={`${labelId}-steps`} hidden={!open}>
         <div data-simple-effort role="group" aria-labelledby={labelId} className="m-1 grid rounded-full bg-ink/[0.05] p-[3px]"
           style={{ gridTemplateColumns: `repeat(${levels.levels.length + 1}, auto)` }}>
-          <button type="button" data-effort-pill data-effort-auto aria-pressed={auto} tabIndex={auto ? 0 : -1}
-            title={t("model.simple.thinkingDefault")} onClick={levels.onReset} className={pill(auto)}>
+          <button type="button" data-effort-pill data-effort-auto aria-pressed={auto} tabIndex={auto ? 0 : -1} disabled={levels.disabled}
+            title={t("model.simple.thinkingDefault")} onClick={levels.onReset} className={cn(pill(auto), levels.disabled && "cursor-not-allowed opacity-50")}>
             {t("model.simple.auto")}
           </button>
           {levels.levels.map((level) => (
@@ -195,8 +195,9 @@ function Thinking({ thinking, labelId }: { thinking: SimpleThinking; labelId: st
               aria-pressed={levels.current === level}
               tabIndex={levels.current === level ? 0 : -1}
               title={t("model.simple.thinkingLevel", { level: effortLabel(level) })}
+              disabled={levels.disabled}
               onClick={() => levels.onPick(level)}
-              className={pill(levels.current === level)}
+              className={cn(pill(levels.current === level), levels.disabled && "cursor-not-allowed opacity-50")}
             >
               {effortLabel(level)}
             </button>

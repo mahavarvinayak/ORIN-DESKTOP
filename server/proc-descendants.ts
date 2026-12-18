@@ -47,8 +47,45 @@ function psRows(): ProcRow[] {
   return rows;
 }
 
+function win32Rows(): ProcRow[] {
+  let listing: string;
+  try {
+    listing = execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)|$($_.ParentProcessId)|$($_.CreationDate)\" }",
+      ],
+      {
+        encoding: "utf8",
+        timeout: 2500,
+        maxBuffer: 8 * 1024 * 1024,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+  } catch { return []; }
+  const found: ProcRow[] = [];
+  for (const raw of listing.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const first = line.indexOf("|");
+    const second = first === -1 ? -1 : line.indexOf("|", first + 1);
+    if (first === -1 || second === -1) continue;
+    const pid = Number(line.slice(0, first));
+    const parent = Number(line.slice(first + 1, second));
+    const start = line.slice(second + 1).trim();
+    if (Number.isInteger(pid) && pid > 0 && Number.isInteger(parent) && parent >= 0) {
+      found.push({ pid, parent, start, gone: false });
+    }
+  }
+  return found;
+}
+
 function rows(platform: NodeJS.Platform): ProcRow[] {
-  return platform === "linux" ? linuxRows() : platform === "win32" ? [] : psRows();
+  return platform === "linux" ? linuxRows() : platform === "win32" ? win32Rows() : psRows();
 }
 
 export function descendantsOf(rootPid: number, platform: NodeJS.Platform = process.platform): TreeProcess[] {
@@ -82,6 +119,16 @@ function stillRunning(tree: TreeProcess[], platform: NodeJS.Platform = process.p
 export function signalTree(tree: TreeProcess[], signal: NodeJS.Signals): void {
   for (const one of [...tree].reverse()) {
     if (one.pid <= 1 || one.pid === process.pid) continue;
+    if (process.platform === "win32" && signal === "SIGKILL") {
+      try {
+        execFileSync("taskkill.exe", ["/PID", String(one.pid), "/T", "/F"], {
+          windowsHide: true,
+          timeout: 2000,
+          stdio: "ignore",
+        });
+        continue;
+      } catch {}
+    }
     try { process.kill(one.pid, signal); } catch {}
   }
 }

@@ -38,6 +38,7 @@ import { publicReplyEvent } from "./harness/public-reply.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import { harnessMcpTokenEnv } from "./harness-mcp-token.ts";
 import { createDispatchClaims } from "./host/dispatch-claims.ts";
+import type { createAutomaticThreadTitles } from "./host/thread-titles.ts";
 import { readIcpProfile } from "./icp-context.ts";
 import { gateServer } from "./mcp-gate-config.ts";
 import { ENGINES_INTERNAL_MCP_PATH, enginesRpc } from "./orin-engines-mcp.ts";
@@ -130,10 +131,12 @@ export interface OrinTurnEngineDeps {
   persistMcpServers: (next: Record<string, unknown>) => void;
   mcpConfigBusy: { get(): boolean; set(v: boolean): void };
   browserRuntime?: BrowserRuntime | (() => BrowserRuntime | null | undefined);
+  automaticTitles?: ReturnType<typeof createAutomaticThreadTitles>;
+  waitForProviders?: () => Promise<void>;
 }
 
 export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
-  const { store, registry, bus, sessions, commandAllowlist, broadcast } = deps;
+  const { store, registry, bus, sessions, commandAllowlist, broadcast, automaticTitles } = deps;
   const sendSequencer = new SendSequencer();
   const toolResults = new ToolResults();
 
@@ -662,6 +665,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
     const bot = store.projectBotForTask(botId, threadId) ?? rawBot;
     const cfg = deps.cfg();
 
+    if (deps.waitForProviders) await deps.waitForProviders().catch(() => {});
     const resolved = resolveAssignedInstance(bot.modelSelection);
     if (!resolved) {
       const error = bot.modelSelection?.instanceId?.trim()
@@ -689,6 +693,30 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
         sendId: opts.sendId,
         sender: opts.sender,
       });
+
+    if (!opts.unattended && !opts.coordinatorNodeId && text.trim()) {
+      const titled = store.titleTaskFromFirstMessage(bot.id, text, threadId);
+      if (titled && automaticTitles) {
+        const machineTitle = titled.title;
+        automaticTitles.start(threadId, {
+          request: text,
+          stillCurrent: () => {
+            const current = store.taskByThread(bot.id, threadId);
+            return Boolean(current && current.title === machineTitle && current.titleMode !== "manual");
+          },
+          model: () => {
+            const live = store.bot(bot.id);
+            const resolvedModel = resolveAssignedInstance(live?.modelSelection ?? selection);
+            return resolvedModel && typeof resolvedModel.instance.generateText === "function"
+              ? { ok: true, instance: resolvedModel.instance }
+              : { ok: false, refusal: "no engine" };
+          },
+          apply: (nextTitle) => {
+            store.retitleTask(bot.id, threadId, machineTitle, nextTitle);
+          },
+        });
+      }
+    }
 
     if (store.taskByThread(bot.id, threadId)) store.setTaskActivity(bot.id, threadId, "working");
     store.setActivity(bot.id, "working", threadId);
@@ -748,6 +776,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
         approvalModeNow: () => approvalModeFor(store.projectBotForTask(bot.id, threadId) ?? bot),
         model: selection.model,
         effort: selection.effort,
+        ...(selection.variant !== undefined ? { variant: selection.variant } : {}),
         resumeCursor,
         transcript: history,
         system: systemPrompt.text,
@@ -761,11 +790,13 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
         await instance.adapter.interruptTurn(threadId, dispatch.turnId).catch(() => {});
       } else {
         liveTurnByThread.set(threadId, dispatch.turnId);
+        automaticTitles?.turnStarted(threadId, dispatch.turnId);
         for (const cap of internalCapabilities.values()) {
           if (cap.generation === generation) cap.turnId = dispatch.turnId;
         }
       }
     } catch (err) {
+      automaticTitles?.turnEnded(threadId, undefined, false);
       directTurnDispatchClaims.delete(threadId);
       directTurnBots.delete(threadId);
       runningTurnEngines.delete(threadId);
@@ -1039,6 +1070,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
                 ...(event.itemId ? { itemId: event.itemId } : {}),
               });
               activeRootWaiters.get(event.threadId)?.texts.push(cleanText);
+              if (ownerBot) automaticTitles?.assistantReply(event.threadId, liveTurnId, cleanText);
             }
           } else if (event.itemType === "assistant_image") {
             try {
@@ -1188,6 +1220,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
             );
             resultText = lastBot?.text?.trim() || fallbackErr;
           }
+          if (ownerBot) automaticTitles?.turnEnded(event.threadId, liveTurnId, turnOk);
           finishCoordinatorRoot(event.threadId, { ok: turnOk, text: resultText });
           liveTurnByThread.delete(event.threadId);
           queueMicrotask(drainQueuedSends);

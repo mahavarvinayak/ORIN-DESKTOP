@@ -535,7 +535,7 @@ export function ModelPicker({
           label={<span className="shrink-0 text-[12px] font-medium leading-4 text-ink-tertiary">{t("botSettings.simple.thinking")}</span>} />
       ),
     }
-    : levels.length > 0 && !shown.busy ? { levels, current: selection.effort, onPick: writeEffort, onReset: () => writeEffort(undefined) }
+    : levels.length > 0 ? { levels, current: selection.effort, disabled: Boolean(shown.busy), onPick: writeEffort, onReset: () => writeEffort(undefined) }
     : null;
 
   const botModelSelection = follows !== undefined && profile.modelSelection.instanceId === railInstance?.instanceId

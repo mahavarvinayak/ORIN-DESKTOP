@@ -1281,9 +1281,28 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
             <div className="px-3 py-6 text-center text-[13px] text-ink-secondary">{t("sidebar.noMatch", { query })}</div>
           )}
           {unsectionedChief && (
-            <div className="mb-1.5">
-              <BotListItem {...botRow(unsectionedChief)} />
-            </div>
+            density === "icons" ? (
+              <div className="mb-1.5 border-b border-hairline/60 pb-1.5">
+                <BotListItem {...botRow(unsectionedChief)} />
+              </div>
+            ) : (
+              <div data-chief-box="" className="mb-2 border-b border-hairline/60 pb-2.5">
+                <div className="rounded-2xl border border-accent/25 bg-accent/[0.05] p-1.5 shadow-sm">
+                  <div className="flex items-center gap-1.5 px-2 pb-1 pt-0.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-accent">
+                    <Crown size={11} strokeWidth={2.25} aria-hidden="true" />
+                    <span>{t("sidebar.bot.chiefOfStaff")}</span>
+                  </div>
+                  <div className="[&>div]:mb-0">
+                    <BotListItem {...botRow(unsectionedChief)} />
+                  </div>
+                </div>
+                {unsectionedBots.length > 0 && (
+                  <div className="px-2 pt-2.5 text-[10.5px] font-medium uppercase tracking-[0.06em] text-ink-tertiary">
+                    Team
+                  </div>
+                )}
+              </div>
+            )
           )}
           {advanced && !q && density !== "icons" && <SidebarRecentConversations bots={state.bots} groups={state.groups} routineRuns={state.routineRuns} viewerEmail={viewerEmail} welcoming={welcoming} selectedId={state.activeView === "chat" && state.newChat?.botId !== state.selectedId ? state.selectedId : null} onOpen={(target) => { if (openThread(dispatch, target, state, showThreads) && phone) onClose(); }} />}
           {sectionIds.map((id, index) => {

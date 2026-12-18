@@ -33,7 +33,7 @@ export interface StarterAgentSeedOptions {
   icp?: IcpProfile | null;
 }
 
-export type StarterAgentStore = Pick<Store, "bots" | "createBot" | "setChiefOfStaff">;
+export type StarterAgentStore = Pick<Store, "bots" | "createBot" | "setChiefOfStaff"> & Partial<Pick<Store, "patchBot">>;
 
 const HAND_OFF = "Hand off to the Chief of Staff when the work needs another specialist, a decision you cannot make, or a campaign that crosses roles; say in one line what you need and why.";
 
@@ -201,8 +201,12 @@ export function ensureOrinStarterAgents(
   // Always ensure Chief of Staff has shiny metallic silver (chrome + metallic) styling if still on default green
   const existingChief = store.bots.find((bot) => bot.chiefOfStaff || bot.name.trim().toLowerCase() === "chief of staff");
   if (existingChief && (!existingChief.color || existingChief.color === "green") && existingChief.mascotMaterial !== "metallic") {
-    existingChief.color = "chrome";
-    existingChief.mascotMaterial = "metallic";
+    if (store.patchBot) {
+      store.patchBot(existingChief.id, { color: "chrome", mascotMaterial: "metallic" });
+    } else {
+      existingChief.color = "chrome";
+      existingChief.mascotMaterial = "metallic";
+    }
   }
 
   const marker = options.marker ?? configMarker();

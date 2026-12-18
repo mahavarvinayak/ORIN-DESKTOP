@@ -177,6 +177,7 @@ export function PeoplePage() {
           <CopyAndOpenButton
             person={person}
             compact
+            onDraftNote={() => setSelectedId(person.id)}
             onUpdated={(updated) =>
               list.patch((items) => items.map((item) => (item.id === updated.id ? updated : item)))
             }

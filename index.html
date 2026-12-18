@@ -9,9 +9,17 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>ORIN - Local Client Acquisition Workstation</title>
+    <style>
+      html, body, #root { margin: 0; height: 100%; background: #080A0F; }
+      .orin-boot { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #080A0F; color: #f5f5f7; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; user-select: none; }
+      .orin-boot-title { font-size: 20px; font-weight: 700; letter-spacing: 0.08em; }
+      .orin-boot-sub { font-size: 13px; color: #9a9aa6; display: flex; align-items: center; gap: 8px; }
+      .orin-boot-spin { width: 13px; height: 13px; border: 2px solid #2b2b33; border-top-color: #e4e4e7; border-radius: 50%; animation: orin-spin 0.8s linear infinite; }
+      @keyframes orin-spin { to { transform: rotate(360deg); } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div class="orin-boot" role="status" aria-label="Loading ORIN"><div class="orin-boot-title">ORIN</div><div class="orin-boot-sub"><span class="orin-boot-spin"></span><span>Loading workspace…</span></div></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

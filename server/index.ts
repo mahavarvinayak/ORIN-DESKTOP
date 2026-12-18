@@ -252,6 +252,10 @@ const supportsApprovalMode = createApprovalModeSupport({
   cliTarget: (instanceId) => registry.cliTarget(instanceId),
 });
 
+let resolveProvidersReady!: () => void;
+const providersReady = new Promise<void>((resolve) => { resolveProvidersReady = resolve; });
+const waitForProviders = () => providersReady;
+
 const turnEngine = createOrinTurnEngine({
   port: () => PORT,
   cfg: () => cfg,
@@ -271,6 +275,8 @@ const turnEngine = createOrinTurnEngine({
   },
   mcpConfigBusy,
   browserRuntime: () => browserRuntime,
+  automaticTitles,
+  waitForProviders,
 });
 
 const routines: any = {
@@ -545,8 +551,10 @@ const ROUTES: RouteHandler[] = [
     hostedModels: false,
     providerConfigBusy,
     providerInstancesChanging,
-    describeInstances: async () =>
-      (await registry.describe()).filter((i) => !isHiddenDisabledDriver(i.driverKind)),
+    describeInstances: async () => {
+      await waitForProviders();
+      return (await registry.describe()).filter((i) => !isHiddenDisabledDriver(i.driverKind));
+    },
     persistProviderInstance: async (_instanceId, instances) => {
       saveConfig({ instances }, { replaceInstances: true });
       reloadCfg();
@@ -1080,34 +1088,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
 const edition = await loadEnterpriseLayer({ dataDir: DATA_DIR, orinHome: orinHome() });
 console.log(`[orin] edition=${edition.edition} env=${ENVIRONMENT_ID}`);
 
-await registry.load(instanceConfigs(cfg));
-{
-  const retiredIds = new Set<string>();
-  const consider = (instanceId: string | undefined) => {
-    if (!instanceId) return;
-    const inst = registry.get(instanceId);
-    if (!inst || isHiddenDisabledDriver(inst.driverKind)) retiredIds.add(instanceId);
-  };
-  for (const bot of store.bots) {
-    consider(bot.modelSelection?.instanceId);
-    consider(bot.newThreadModel?.instanceId);
-    consider(bot.imageModelSelection?.instanceId);
-    for (const fb of bot.fallback ?? []) consider(fb.instanceId);
-    for (const task of bot.tasks ?? []) consider(task.modelSelection?.instanceId);
-  }
-  if (retiredIds.size > 0) {
-    const replacement = defaultSelection();
-    const moves = store.retireInstances(retiredIds, replacement, {
-      driverKind: replacement.instanceId ? registry.get(replacement.instanceId)?.driverKind : undefined,
-      canWorkOnCloud: false,
-      keepCloud: () => false,
-    });
-    console.log(`[orin] migrated ${moves.length} hidden/missing model reference(s) off ${[...retiredIds].join(", ")}`);
-  }
-}
-bus.attach(registry.instances());
 turnEngine.attachEventFold();
-
 ensureOrinStarterAgents(store, { icp: readIcpProfile() });
 
 const server = createServer(handleRequest);
@@ -1132,7 +1113,40 @@ server.listen(PORT, "127.0.0.1", () => {
   }
   console.log(`orin server on http://127.0.0.1:${PORT}`);
   publishListenUrl(server, DATA_DIR);
-  turnEngine.setFollowupsReady(true);
+  void (async () => {
+    try {
+      await registry.load(instanceConfigs(cfg));
+      const retiredIds = new Set<string>();
+      const consider = (instanceId: string | undefined) => {
+        if (!instanceId) return;
+        const inst = registry.get(instanceId);
+        if (!inst || isHiddenDisabledDriver(inst.driverKind)) retiredIds.add(instanceId);
+      };
+      for (const bot of store.bots) {
+        consider(bot.modelSelection?.instanceId);
+        consider(bot.newThreadModel?.instanceId);
+        consider(bot.imageModelSelection?.instanceId);
+        for (const fb of bot.fallback ?? []) consider(fb.instanceId);
+        for (const task of bot.tasks ?? []) consider(task.modelSelection?.instanceId);
+      }
+      if (retiredIds.size > 0) {
+        const replacement = defaultSelection();
+        const moves = store.retireInstances(retiredIds, replacement, {
+          driverKind: replacement.instanceId ? registry.get(replacement.instanceId)?.driverKind : undefined,
+          canWorkOnCloud: false,
+          keepCloud: () => false,
+        });
+        console.log(`[orin] migrated ${moves.length} hidden/missing model reference(s) off ${[...retiredIds].join(", ")}`);
+      }
+      bus.attach(registry.instances());
+      broadcast({ kind: "config", ...configStatus() });
+    } catch (err: unknown) {
+      console.error("[orin] provider load failed:", err instanceof Error ? err.message : String(err));
+    } finally {
+      resolveProvidersReady();
+      turnEngine.setFollowupsReady(true);
+    }
+  })();
   startCrmOutboxLoop();
   startInboundSyncLoop();
   routines.start();

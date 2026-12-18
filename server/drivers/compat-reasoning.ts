@@ -9,6 +9,7 @@ export interface ReasoningChoices {
 
 const toChoices = (ids: readonly string[]): ModelVariantOption[] => ids.map((id) => ({ id, label: id }));
 const STANDARD_INFERRED_CHOICES = toChoices(["low", "medium", "high"]);
+const BINARY_INFERRED_CHOICES = toChoices(["off", "on"]);
 const NON_REASONING_RE = /^(?:o1-(?:mini|preview)|gpt-3\.5|gpt-4(?:o|\.1|-|$)|gpt-[\d.]+-chat(?:$|[-_.])|gemini-1\.|gemini-2\.0-flash(?!-thinking)|qwen2(?:\.5)?|qwen3(?:-coder|.*-instruct)|llama-?[34]|mistral-|gemma-|deepseek-chat$|deepseek-v3(?!.*(?:r1|reasoner|thinking))|kimi-k2-instruct|grok-3(?!-mini))/i;
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -80,11 +81,14 @@ export function knownReasoningChoices(model: string): ModelVariantOption[] | und
   if (/^claude-(?:3[.-]7-sonnet|(?:sonnet|opus)-[4-9]|haiku-4[.-][5-9])(?:$|[-_.])/.test(name)) {
     return toChoices(["low", "medium", "high"]);
   }
-  if (/^(?:gemini-(?:2\.5|[3-9]|2\.0-flash-thinking)|deepseek-(?:r1|reasoner)|qwq|qwen[34](?:\.|$|-)|kimi-k2[.-](?:thinking|5)|glm-(?:4\.[5-9]|[5-9])|nemotron-3|minimax-m[12])/.test(name)) {
+  if (/^(?:gemini-(?:2\.5|[3-9])|qwen4(?:\.|$|-))/.test(name)) {
     return toChoices(["low", "medium", "high"]);
   }
+  if (/^(?:gemini-2\.0-flash-thinking|deepseek-(?:r1|reasoner)|qwq|qwen3(?:\.|$|-)|kimi-k2[.-](?:thinking|5)|glm-(?:4\.[5-9]|[5-9])|nemotron-3|minimax-m[12])/.test(name)) {
+    return BINARY_INFERRED_CHOICES;
+  }
   if (/(?:^|[-_.])thinking(?:$|[-_.])|:thinking$/.test(bare)) {
-    return toChoices(["low", "medium", "high"]);
+    return BINARY_INFERRED_CHOICES;
   }
   return undefined;
 }
@@ -115,9 +119,13 @@ export function advertisedReasoning(row: Record<string, unknown>): ReasoningChoi
     const parsed = choices(value);
     if (parsed !== undefined) return { choices: parsed, wire };
   }
-  if (params && !params.includes("reasoning") && !params.includes("reasoning_effort")) return { choices: [], wire };
-  if (row.supports_reasoning_effort === true || caps?.supports_reasoning === true || params?.some((param) => param === "reasoning" || param === "reasoning_effort")) {
+  const supportsThinking = row.supports_thinking === true || caps?.thinking === true;
+  if (params && !nested && !flat && !supportsThinking) return { choices: [], wire };
+  if (row.supports_reasoning_effort === true || flat) {
     return { choices: STANDARD_INFERRED_CHOICES, wire, inferred: true };
+  }
+  if (caps?.supports_reasoning === true || nested || supportsThinking) {
+    return { choices: BINARY_INFERRED_CHOICES, wire, inferred: true };
   }
   return undefined;
 }
@@ -129,8 +137,11 @@ export function rememberReasoning(metadata: Map<string, ReasoningChoices>, rows:
     const id = normalize(row.id);
     if (!id) continue;
     const advertised = advertisedReasoning(row);
-    if (advertised) metadata.set(id, advertised);
-    else metadata.delete(id);
+    // Preserve cached reasoning metadata across sparse model refreshes; explicit opt-outs return { choices: [] }.
+    if (!advertised) continue;
+    const previous = metadata.get(id);
+    if (previous && !previous.inferred && advertised.inferred) continue;
+    metadata.set(id, advertised);
   }
 }
 
@@ -173,6 +184,11 @@ export function reasoningBody(selected: ReasoningChoices | undefined, variant: s
   if (!selected || !variant) return undefined;
   if (!selected.choices.some((choice) => choice.id === variant)) {
     throw new Error("Selected reasoning effort is unavailable for this model. Refresh models and choose a supported effort or use the provider default.");
+  }
+  if (variant === "off" || variant === "on") {
+    return selected.wire === "nested"
+      ? { reasoning: { enabled: variant === "on" } }
+      : { reasoning_effort: variant === "on" ? "medium" : "none" };
   }
   return selected.wire === "nested" ? { reasoning: { effort: variant } } : { reasoning_effort: variant };
 }

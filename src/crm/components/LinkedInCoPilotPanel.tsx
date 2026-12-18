@@ -1,6 +1,6 @@
 import { useEffect, useState, type MouseEvent } from "react";
 
-import { Check, Copy, ExternalLink, Globe, Save } from "lucide-react";
+import { Check, Copy, ExternalLink, Globe, MessageSquarePlus, Save } from "lucide-react";
 
 import { LinkedInLogo } from "@/components/BrandLogos";
 import { openExternalLink } from "@/lib/app-links";
@@ -91,6 +91,8 @@ export interface CopyAndOpenButtonProps {
   noteOverride?: string;
   compact?: boolean;
   onUpdated?: (updated: PersonDto) => void;
+  /** When set and the person has no connection note yet, opens the note drawer instead of jumping straight to LinkedIn. */
+  onDraftNote?: () => void;
 }
 
 /** Copies the person's connection note (if any), marks opened_at, logs activity, and opens LinkedIn. */
@@ -99,6 +101,7 @@ export function CopyAndOpenButton({
   noteOverride,
   compact = false,
   onUpdated,
+  onDraftNote,
 }: CopyAndOpenButtonProps) {
   const [done, setDone] = useState<string | null>(null);
   const href = normalizeExternalUrl(person.linkedin_url);
@@ -106,8 +109,14 @@ export function CopyAndOpenButton({
 
   if (!href && !note) return null;
 
+  const needsDraft = !note && Boolean(onDraftNote);
+
   const handleClick = async (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
+    if (needsDraft && onDraftNote) {
+      onDraftNote();
+      return;
+    }
     let copied = false;
     if (note.length > 0) {
       try {
@@ -127,21 +136,25 @@ export function CopyAndOpenButton({
     window.setTimeout(() => setDone(null), 2200);
   };
 
-  const idleLabel = href
+  const idleLabel = needsDraft
     ? compact
-      ? note
-        ? "Copy & Open"
-        : "Open"
-      : note
-        ? "Copy & Open LinkedIn"
-        : "Open LinkedIn"
-    : "Copy note";
+      ? "Add note"
+      : "Write note"
+    : href
+      ? compact
+        ? note
+          ? "Copy & Open"
+          : "Open"
+        : note
+          ? "Copy & Open LinkedIn"
+          : "Open LinkedIn"
+      : "Copy note";
 
   return (
     <button
       type="button"
       onClick={(event) => void handleClick(event)}
-      title={href ? (note ? "Copy connection note and open LinkedIn profile" : "Open LinkedIn profile") : "Copy connection note"}
+      title={needsDraft ? "Open LinkedIn Co-Pilot to draft a connection note" : href ? (note ? "Copy connection note and open LinkedIn profile" : "Open LinkedIn profile") : "Copy connection note"}
       className={cn(
         "ui-button ui-button-sm shrink-0",
         !compact && href ? "ui-button-primary" : "",
@@ -150,6 +163,8 @@ export function CopyAndOpenButton({
     >
       {done ? (
         <Check size={compact ? 11 : 13} aria-hidden="true" />
+      ) : needsDraft ? (
+        <MessageSquarePlus size={compact ? 11 : 13} aria-hidden="true" />
       ) : note ? (
         <Copy size={compact ? 11 : 13} aria-hidden="true" />
       ) : (

@@ -82,6 +82,7 @@ import {
 } from "@/lib/use-media-query";
 import { OnboardingFlow } from "@/onboarding/OnboardingFlow";
 import { closeInbox, setInboxSupport, useInboxPanel } from "@/state/inbox";
+import { newChatBot } from "@/state/new-chat";
 import { api, openBot, StoreProvider, type AppSettingsSection } from "@/state/store";
 import { useStoreRef } from "@/state/store-ref";
 import { sameFields, useStoreSelector } from "@/state/store-select";
@@ -173,6 +174,7 @@ function OrinMainShell({ onNavigate }: { onNavigate: (path: string) => void }) {
       bots: s.bots,
       groups: s.groups,
       selectedId: s.selectedId,
+      newChat: s.newChat,
       activeView: s.activeView,
       routinesFocus: s.routinesFocus,
       settingsOpen: s.settingsOpen,
@@ -198,6 +200,7 @@ function OrinMainShell({ onNavigate }: { onNavigate: (path: string) => void }) {
     bots,
     groups,
     selectedId,
+    newChat,
     activeView,
     routinesFocus,
     settingsOpen,
@@ -272,12 +275,16 @@ function OrinMainShell({ onNavigate }: { onNavigate: (path: string) => void }) {
 
   const drawnChat = useMemo(() => {
     if (activeView !== "chat" || group || !chatBot) return undefined;
-    return chatBot;
-  }, [activeView, group, chatBot]);
+    return newChatBot(chatBot, newChat);
+  }, [activeView, group, chatBot, newChat]);
 
   const shownBot =
-    useSwitchHold(activeView === "chat" ? drawnChat : undefined, (id) => bots.find((held) => held.id === id)) ??
-    chatBot;
+    useSwitchHold(activeView === "chat" ? drawnChat : undefined, (id) => {
+      const held = bots.find((candidate) => candidate.id === id);
+      return held ? newChatBot(held, newChat) : undefined;
+    }) ??
+    drawnChat ??
+    (chatBot ? newChatBot(chatBot, newChat) : null);
 
   const inboxPanel = useInboxPanel();
   const inboxShown = inboxPanel.open;
