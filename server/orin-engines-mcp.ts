@@ -1006,12 +1006,44 @@ export async function enginesRpc(
         continue;
       }
       try {
-        const response = await fetchFn(checked.value, {
-          method: "GET",
-          redirect: "follow",
-          headers: { "User-Agent": "ORIN-Lead-Research/1.0 (+public-contact-lookup)" },
-          signal: AbortSignal.timeout(5_000),
-        });
+        let currentUrl = checked.value;
+        let response: Response | null = null;
+        let blockedRedirect = false;
+        for (let hop = 0; hop <= 3; hop += 1) {
+          const res = await fetchFn(currentUrl, {
+            method: "GET",
+            redirect: "manual",
+            headers: { "User-Agent": "ORIN-Lead-Research/1.0 (+public-contact-lookup)" },
+            signal: AbortSignal.timeout(5_000),
+          });
+          if (res.status >= 300 && res.status < 400) {
+            const loc = res.headers.get("location");
+            if (!loc || hop === 3) {
+              response = res;
+              break;
+            }
+            let nextUrl: string;
+            try {
+              nextUrl = new URL(loc, currentUrl).toString();
+            } catch {
+              blockedRedirect = true;
+              break;
+            }
+            const nextCheck = await validatePublicUrl(nextUrl, resolveHost);
+            if (!nextCheck.ok) {
+              blockedRedirect = true;
+              break;
+            }
+            currentUrl = nextCheck.value;
+            continue;
+          }
+          response = res;
+          break;
+        }
+        if (blockedRedirect || !response) {
+          pagesChecked.push(`${relPath} (blocked redirect)`);
+          continue;
+        }
         pagesChecked.push(`${relPath} (${response.status})`);
         if (!response.ok) continue;
         const ctype = (response.headers.get("content-type") ?? "").toLowerCase();

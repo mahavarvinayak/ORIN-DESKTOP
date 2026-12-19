@@ -12,6 +12,7 @@ import { DATA_DIR } from "../config.ts";
 import { LINKEDIN_MCP_LAYER_ID, venvScriptPath } from "../layers/install-mcp.ts";
 import { LINKEDIN_MCP } from "../layers/pins.ts";
 import { createLayerStateStore } from "../layers/store.ts";
+import { killCliTree } from "../procs.ts";
 import { upsertConnection, type ConnectionRepository, type ConnectResult } from "./connections.ts";
 
 const STATUS_TIMEOUT_MS = 30_000;
@@ -62,7 +63,40 @@ const INHERITED_ENV_KEYS = [
 ] as const;
 
 const INVALID_SESSION_RE =
-  /no valid.*session|not logged in|no session|session.*(expired|invalid|missing|not found)|login required|sign in required|checkpoint|authwall|error:/iu;
+  /no valid.*session|not logged in|no session|session.*(expired|invalid|missing|not found)|login required|sign in required|checkpoint|authwall/iu;
+
+const TRANSIENT_STATUS_ERROR_RE =
+  /\b(?:traceback|exception|timed out|timeout|econnrefused|enotfound|network error)\b|\berror:/iu;
+
+/** Pure classifier for `--status` output so empty output never fakes a connected session. */
+export function classifyLinkedInStatusOutput(exitOk: boolean, stdout: string, stderr: string): LinkedInSessionCheck {
+  const combined = `${stdout}\n${stderr}`.trim();
+  if (!exitOk) {
+    return {
+      ok: false,
+      reason: summarizeOutput(stdout, stderr, "No active LinkedIn session found. Click Connect LinkedIn to sign in."),
+    };
+  }
+  if (!combined) {
+    return {
+      ok: false,
+      reason: "LinkedIn Connector returned no session status. Click Connect LinkedIn to sign in or try again.",
+    };
+  }
+  if (INVALID_SESSION_RE.test(combined)) {
+    return {
+      ok: false,
+      reason: summarizeOutput(stdout, stderr, "LinkedIn session is missing or expired. Click Connect LinkedIn to sign in."),
+    };
+  }
+  if (TRANSIENT_STATUS_ERROR_RE.test(combined)) {
+    return {
+      ok: false,
+      reason: summarizeOutput(stdout, stderr, "Could not verify the LinkedIn session right now. Try again."),
+    };
+  }
+  return { ok: true, reason: "LinkedIn session verified and ready." };
+}
 
 export interface LinkedInSessionCheck {
   readonly ok: boolean;
@@ -192,7 +226,6 @@ export function verifyLinkedInSession(
       (error, stdout, stderr) => {
         const out = typeof stdout === "string" ? stdout : "";
         const err = typeof stderr === "string" ? stderr : "";
-        const combined = `${out}\n${err}`.trim();
         if (error) {
           const code = (error as NodeJS.ErrnoException).code;
           if (code === "ENOENT") {
@@ -203,20 +236,10 @@ export function verifyLinkedInSession(
             resolve({ ok: false, reason: "LinkedIn session check timed out. Try again or sign in once more." });
             return;
           }
-          resolve({
-            ok: false,
-            reason: summarizeOutput(out, err, "No active LinkedIn session found. Click Connect LinkedIn to sign in."),
-          });
+          resolve(classifyLinkedInStatusOutput(false, out, err));
           return;
         }
-        if (INVALID_SESSION_RE.test(combined)) {
-          resolve({
-            ok: false,
-            reason: summarizeOutput(out, err, "LinkedIn session is missing or expired. Click Connect LinkedIn to sign in."),
-          });
-          return;
-        }
-        resolve({ ok: true, reason: "LinkedIn session verified and ready." });
+        resolve(classifyLinkedInStatusOutput(true, out, err));
       },
     );
   });
@@ -242,14 +265,11 @@ function runLinkedInLogout(dataDir: string): Promise<void> {
 
 let activeLogin: { dataDir: string; child: ChildProcess } | null = null;
 
-function stopActiveLogin(): void {
-  if (!activeLogin) return;
-  try {
-    activeLogin.child.kill();
-  } catch {
-    // Process may have already exited.
-  }
+function stopActiveLogin(): Promise<void> {
+  if (!activeLogin) return Promise.resolve();
+  const child = activeLogin.child;
   activeLogin = null;
+  return killCliTree(child).then(() => undefined, () => undefined);
 }
 
 /** Creates the live async session handler for CRM LinkedIn routes. */
@@ -435,7 +455,7 @@ export function createLiveLinkedInSessionDeps(dataDir: string = DATA_DIR): Linke
     },
 
     async disconnect(repository: ConnectionRepository): Promise<ConnectResult> {
-      stopActiveLogin();
+      await stopActiveLogin();
       await runLinkedInLogout(dataDir);
       upsertConnection(repository, "linkedin", {
         status: "disconnected",

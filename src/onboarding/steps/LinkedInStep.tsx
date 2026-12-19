@@ -56,7 +56,23 @@ export function LinkedInStep({ onNext, onSkip, onBack }: LinkedInStepProps) {
 
   useEffect(() => {
     if (phase.kind !== "pending") return;
+    let ticks = 0;
     const timer = window.setInterval(() => {
+      ticks += 1;
+      if (ticks > 100) {
+        window.clearInterval(timer);
+        void crmClient.connections.list().then((list) => {
+          const li = list.find((c) => c.kind === "linkedin");
+          if (li?.status === "connected") {
+            setPhase({ kind: "connected", detail: "LinkedIn session verified and connected." });
+          } else {
+            setPhase({ kind: "error", message: "Sign-in check timed out. If you finished signing in, click Check status." });
+          }
+        }).catch(() => {
+          setPhase({ kind: "error", message: "Sign-in check timed out. Click Check status to refresh." });
+        });
+        return;
+      }
       void crmClient.connections.list().then((list) => {
         const li = list.find((c) => c.kind === "linkedin");
         if (li?.status === "connected") {

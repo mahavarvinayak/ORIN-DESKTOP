@@ -22,7 +22,7 @@ export const OBFUSCATOR_OPTIONS = {
 export const WORKER_CHUNK = /\.worker-[^/\\]+\.js$/;
 // Third-party vendor bundles and locale tables are open-source and massive;
 // obfuscating them inflates startup parse time without protecting app logic.
-export const VENDOR_OR_LOCALE_CHUNK = /^(?:vendor|locale)-[^/\\]+\.js$/;
+export const VENDOR_OR_LOCALE_CHUNK = /^(?:locale-en|vendor-(?:react|icons|markdown|ag-grid|codemirror))-[^/\\]+\.js$/;
 
 export function obfuscateSource(source, options = OBFUSCATOR_OPTIONS) {
   return JavaScriptObfuscator.obfuscate(source, options).getObfuscatedCode();

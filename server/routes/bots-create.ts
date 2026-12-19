@@ -40,6 +40,7 @@ export interface BotCreateRouteDeps {
   hostedWorkspace: boolean;
   hostedFullAccessRefusal: string;
   desktopManaged: boolean;
+  waitForProviders?(): Promise<void>;
   /** The place a new bot works on when neither its request nor the New bot defaults name one: on the desktop app,
    * This computer, where it can use the person's own files and apps; undefined (Auto) everywhere else. */
   newBotComputer?(selection: ModelSelection): "local" | undefined;
@@ -221,6 +222,7 @@ export function createBotCreateRoutes(deps: BotCreateRouteDeps): RouteHandler {
         if (email !== creator?.toLowerCase() && !deps.team.people.has(email)) return json(res, 400, userError("serverError.owner.choose", { team: deps.team.name }));
         reportsTo = email;
       }
+      if (deps.waitForProviders) await deps.waitForProviders().catch(() => {});
       let selection: ModelSelection;
       if (body.modelSelection === undefined) {
         selection = await defaultSelection();

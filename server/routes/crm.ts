@@ -945,15 +945,17 @@ const handleCrm = async (
 
   if (object === "linkedin-guard") {
     if (action !== undefined) return json(res, 404, { error: "not found" });
+    const linkedinConnected = (): boolean => {
+      const liRow = repositories.connections.get("linkedin");
+      return probes.linkedinMcpAvailable() && (
+        hosts.linkedinSession && !hasCustomLinkedInMcp()
+          ? isManagedLinkedInRowConnected(liRow)
+          : liRow?.status === "connected"
+      );
+    };
     if (id === undefined) {
       if (method === "GET") {
-        const liRow = repositories.connections.get("linkedin");
-        const connected = probes.linkedinMcpAvailable() && (
-          hosts.linkedinSession && !hasCustomLinkedInMcp()
-            ? isManagedLinkedInRowConnected(liRow)
-            : liRow?.status === "connected"
-        );
-        return json(res, 200, { ...getLinkedInGuardStatus(crm.db), connected });
+        return json(res, 200, { ...getLinkedInGuardStatus(crm.db), connected: linkedinConnected() });
       }
       if (method !== "PUT" && method !== "PATCH") return json(res, 405, { error: "method not allowed" });
       const parsed = await parseJsonObject(req, readBody);
@@ -963,11 +965,11 @@ const handleCrm = async (
       if (updated === null) {
         return json(res, 400, { error: `dailyCap must be an integer between ${LINKEDIN_MIN_DAILY_CAP} and ${LINKEDIN_MAX_DAILY_CAP}` });
       }
-      return json(res, 200, updated);
+      return json(res, 200, { ...updated, connected: linkedinConnected() });
     }
     if (id === "resume") {
       if (method !== "POST") return json(res, 405, { error: "method not allowed" });
-      return json(res, 200, resumeLinkedInGuard(crm.db));
+      return json(res, 200, { ...resumeLinkedInGuard(crm.db), connected: linkedinConnected() });
     }
     return json(res, 404, { error: "not found" });
   }

@@ -81,7 +81,7 @@ export function LinkedInGuardCard({ compact = false, className, connected }: Lin
     setFeedback(null);
     try {
       const updated = await crmClient.linkedinGuard.setCap(draftCap);
-      setStatus(updated);
+      setStatus((prev) => ({ ...updated, connected: updated.connected ?? prev?.connected }));
       setDraftCap(updated.dailyCap);
       setFeedback({ ok: true, text: `Daily LinkedIn read limit set to ${updated.dailyCap}/day.` });
       window.setTimeout(() => setFeedback(null), 2500);
@@ -97,7 +97,7 @@ export function LinkedInGuardCard({ compact = false, className, connected }: Lin
     setFeedback(null);
     try {
       const updated = await crmClient.linkedinGuard.resume();
-      setStatus(updated);
+      setStatus((prev) => ({ ...updated, connected: updated.connected ?? prev?.connected }));
       setFeedback({ ok: true, text: "LinkedIn reads resumed." });
       window.setTimeout(() => setFeedback(null), 2500);
     } catch (cause) {

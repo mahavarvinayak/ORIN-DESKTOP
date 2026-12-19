@@ -1298,7 +1298,7 @@ export const Sidebar = memo(function Sidebar({ open, onClose, collapseToIcons = 
                 </div>
                 {unsectionedBots.length > 0 && (
                   <div className="px-2 pt-2.5 text-[10.5px] font-medium uppercase tracking-[0.06em] text-ink-tertiary">
-                    Team
+                    {t("sidebar.section.team")}
                   </div>
                 )}
               </div>

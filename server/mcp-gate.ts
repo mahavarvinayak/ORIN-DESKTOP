@@ -309,6 +309,8 @@ const leave = (code: number) => void stopUpstream().finally(() => { releasePendi
 process.on("SIGTERM", () => leave(0));
 process.on("SIGINT", () => leave(0));
 process.on("exit", () => {
+  releasePendingLinkedInSlots();
+  closeGuardDb();
   if (stopping) return;
   if (process.platform === "win32") void killCliTree(child);
   else {
@@ -374,7 +376,14 @@ function dispatchLinkedInCall(
     rejectRequest(rawId, -32603, "LinkedIn guard database is unavailable.");
     return;
   }
-  const prep = prepareLinkedInRead(linkedinGuardDb, tool, args);
+  let prep: ReturnType<typeof prepareLinkedInRead>;
+  try {
+    prep = prepareLinkedInRead(linkedinGuardDb, tool, args);
+  } catch (err) {
+    process.stderr.write(`mcp-gate(${NAME}): LinkedIn guard DB error on prepare: ${String(err)}\n`);
+    rejectRequest(rawId, -32603, "LinkedIn guard check failed. Try again.");
+    return;
+  }
   if (prep.kind === "blocked") {
     rejectRequest(rawId, -32602, prep.message);
     return;
@@ -397,8 +406,11 @@ function dispatchLinkedInCall(
     setTimeout(() => {
       if (!stopping && child.stdin.writable) {
         child.stdin.write(`${writeLine}\n`);
-      } else if (pending.delete(id) && linkedinGuardDb) {
-        try { releaseLinkedInSlot(linkedinGuardDb); } catch {}
+      } else if (pending.delete(id)) {
+        if (linkedinGuardDb) {
+          try { releaseLinkedInSlot(linkedinGuardDb); } catch {}
+        }
+        rejectRequest(rawId, -32603, "LinkedIn Connector is not accepting requests.");
       }
     }, prep.waitMs);
   } else if (child.stdin.writable) {
@@ -603,15 +615,19 @@ readStdioLines(child.stdout, (line) => {
     const rpcErr = isRecord(message.error) && typeof message.error.message === "string"
       ? message.error.message
       : message.error !== undefined ? String(message.error) : undefined;
-    const outcome = recordLinkedInResult(linkedinGuardDb, {
-      cacheKey: request.linkedinCacheKey,
-      tool: request.tool,
-      result: message.error === undefined ? result : undefined,
-      isError: isRecord(result) && result.isError === true,
-      rpcErrorMessage: rpcErr,
-    });
-    if (outcome.paused) {
-      process.stderr.write(`mcp-gate(${NAME}): LinkedIn reads auto-paused: ${outcome.reason ?? "protection signal"}\n`);
+    try {
+      const outcome = recordLinkedInResult(linkedinGuardDb, {
+        cacheKey: request.linkedinCacheKey,
+        tool: request.tool,
+        result: message.error === undefined ? result : undefined,
+        isError: isRecord(result) && result.isError === true,
+        rpcErrorMessage: rpcErr,
+      });
+      if (outcome.paused) {
+        process.stderr.write(`mcp-gate(${NAME}): LinkedIn reads auto-paused: ${outcome.reason ?? "protection signal"}\n`);
+      }
+    } catch (err) {
+      process.stderr.write(`mcp-gate(${NAME}): LinkedIn guard DB error on record: ${String(err)}\n`);
     }
   }
   if (request?.kind === "call" && observer && message.error === undefined) observer.returned(request.params, result);

@@ -163,6 +163,17 @@ export function OrinEmailLinkedInPage() {
       if (ticks > 100) {
         setLinkedinPending(false);
         window.clearInterval(timer);
+        void crmClient.connections.list().then((rows) => {
+          const li = rows.find((c) => c.kind === "linkedin") ?? null;
+          setLinkedin(li);
+          if (li?.status === "connected") {
+            setStatusMsg({ ok: true, text: "LinkedIn session verified and connected." });
+          } else {
+            setStatusMsg({ ok: false, text: "Sign-in check timed out. If you finished signing in, click Check connection to refresh." });
+          }
+        }).catch(() => {
+          setStatusMsg({ ok: false, text: "Sign-in check timed out. Click Check connection to refresh." });
+        });
         return;
       }
       void crmClient.connections.list().then((rows) => {

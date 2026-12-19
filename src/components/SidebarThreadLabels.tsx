@@ -141,7 +141,10 @@ export function SidebarThreadLabels({ bot, selected, drafting = false, rowThread
     if (event.key === "F2") { event.preventDefault(); startRename(row); }
     else if (event.key === "Delete") { event.preventDefault(); hide(row); }
   };
-  const stop = Math.min(focusAt ?? Math.max(0, rows.findIndex((row) => row.current)), rows.length + Number(more > 0) + Number(runningMore > 0) - 1);
+  const draftOffset = showDraft ? 1 : 0;
+  const defaultFocus = showDraft ? 0 : Math.max(0, rows.findIndex((row) => row.current));
+  const totalItems = draftOffset + rows.length + Number(more > 0) + Number(runningMore > 0);
+  const stop = Math.min(focusAt ?? defaultFocus, Math.max(0, totalItems - 1));
   const roving = (index: number) => (index === stop ? 0 : -1);
   const stagger = (index: number) => ({ animationDelay: `${Math.min(index, STAGGER_STEPS) * STAGGER_MS}ms` });
   const FOLDING = "pointer-events-none animate-pop-out motion-reduce:animate-none";
@@ -152,7 +155,7 @@ export function SidebarThreadLabels({ bot, selected, drafting = false, rowThread
       onKeyDown={onKey} className="mb-1 ms-11 me-1 flex flex-col gap-0.5">
       {showDraft && (
         <div role="treeitem" aria-level={1} aria-selected={true} aria-current="page"
-          data-thread-drafting={bot.id} tabIndex={0}
+          data-thread-drafting={bot.id} tabIndex={roving(0)} onFocus={() => setFocusAt(0)}
           className={cn(ROW, "animate-msg-in cursor-default bg-raised font-medium text-ink [animation-fill-mode:backwards] motion-reduce:animate-none")}>
           <span className="min-w-0 flex-1 truncate">New chat</span>
         </div>
@@ -162,9 +165,9 @@ export function SidebarThreadLabels({ bot, selected, drafting = false, rowThread
         const gone = leaving?.gone.has(row.task.threadId) === true;
         return (
           <div key={row.task.threadId} role="treeitem" aria-hidden={gone || undefined} inert={gone || undefined} aria-level={1} aria-selected={row.current} aria-current={row.current ? "page" : undefined}
-            data-thread-label={row.task.threadId} data-sidebar-activity-row={row.task.threadId} tabIndex={roving(index)} title={title}
+            data-thread-label={row.task.threadId} data-sidebar-activity-row={row.task.threadId} tabIndex={roving(index + draftOffset)} title={title}
             onClick={() => { if (renaming !== row.task.threadId) open(row.task.threadId); }}
-            onDoubleClick={() => startRename(row)} onFocus={() => setFocusAt(index)} style={stagger(index)}
+            onDoubleClick={() => startRename(row)} onFocus={() => setFocusAt(index + draftOffset)} style={stagger(index)}
             className={cn(ROW, gone ? FOLDING : "animate-msg-in cursor-default [animation-fill-mode:backwards] motion-reduce:animate-none",
               row.current ? "bg-raised font-medium text-ink" : "text-ink-secondary hover:bg-ink/[0.06] hover:text-ink",
               row.status === "waiting" && !row.current && "text-warning")}>
@@ -198,7 +201,7 @@ export function SidebarThreadLabels({ bot, selected, drafting = false, rowThread
         );
       })}
       {runningMore > 0 && (
-        <div role="treeitem" aria-level={1} aria-selected={false} tabIndex={roving(rows.length)} onClick={openPanel} onFocus={() => setFocusAt(rows.length)}
+        <div role="treeitem" aria-level={1} aria-selected={false} tabIndex={roving(rows.length + draftOffset)} onClick={openPanel} onFocus={() => setFocusAt(rows.length + draftOffset)}
           style={stagger(rows.length)} className={QUIET}>
           <span className="min-w-0 flex-1 truncate">{t("sidebar.threads.running", { count: runningMore })}</span>
           <Loader2 size={14} aria-hidden="true" className="shrink-0 animate-spin text-success motion-reduce:animate-none" />
@@ -208,8 +211,8 @@ export function SidebarThreadLabels({ bot, selected, drafting = false, rowThread
         <div aria-hidden="true" className={cn(ROW, FOLDING, "text-ink-tertiary")}><span className="truncate">{t("sidebar.threads.more", { count: leaving.more })}</span></div>
       )}
       {!leaving && more > 0 && (
-        <div role="treeitem" aria-level={1} aria-selected={false} tabIndex={roving(rows.length + Number(runningMore > 0))} onClick={openPanel}
-          onFocus={() => setFocusAt(rows.length + Number(runningMore > 0))} style={stagger(rows.length + Number(runningMore > 0))} className={QUIET}>
+        <div role="treeitem" aria-level={1} aria-selected={false} tabIndex={roving(rows.length + draftOffset + Number(runningMore > 0))} onClick={openPanel}
+          onFocus={() => setFocusAt(rows.length + draftOffset + Number(runningMore > 0))} style={stagger(rows.length + Number(runningMore > 0))} className={QUIET}>
           <span className="truncate">{t("sidebar.threads.more", { count: more })}</span>
         </div>
       )}

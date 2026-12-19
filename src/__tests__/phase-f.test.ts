@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 
 import { VENDOR_OR_LOCALE_CHUNK } from "../../scripts/harden-renderer.mjs";
-import { isManagedLinkedInRowConnected, linkedinProfileDir, linkedinSpawnEnv } from "../../server/crm/linkedin-session.ts";
+import { classifyLinkedInStatusOutput, isManagedLinkedInRowConnected, linkedinProfileDir, linkedinSpawnEnv } from "../../server/crm/linkedin-session.ts";
 import { CRM_TOOL_NAMES, isPlaceholderPersonName } from "../../server/crm/mcp-tools.ts";
 import { scoreOpportunity } from "../../server/crm/scoring.ts";
 import {
@@ -28,7 +28,7 @@ import {
   releaseLinkedInSlot,
 } from "../../server/linkedin-guard.ts";
 import { extractConnectedAccountLabel } from "../../server/orin-cloud-broker.ts";
-import { ENGINE_TOOL_NAMES } from "../../server/orin-engines-mcp.ts";
+import { ENGINE_TOOL_NAMES, enginesRpc } from "../../server/orin-engines-mcp.ts";
 import { ensureOrinStarterAgents, resolveStarterSkills } from "../../server/orin-starter-agents.ts";
 import { selectAssignedModel } from "../../server/orin-turn-engine.ts";
 import { buildSystemPrompt, userProfileSystemPrompt } from "../../server/system-prompt.ts";
@@ -382,5 +382,68 @@ describe("Phase F4: ICP depth, Settings editor, live profile prompt, menu trim &
     expect(icpStepSrc).toContain('error={shown("triggers")}');
     expect(icpStepSrc).toContain("Exclusions (optional)");
     expect(icpStepSrc).toContain("mountedRef");
+  });
+
+  it("Wave F5: classifies LinkedIn --status output strictly and rejects empty output", () => {
+    expect(classifyLinkedInStatusOutput(true, "", "").ok).toBe(false);
+    expect(classifyLinkedInStatusOutput(true, "   \n", "").ok).toBe(false);
+    expect(classifyLinkedInStatusOutput(true, "Session invalid: login required", "").ok).toBe(false);
+    const transient = classifyLinkedInStatusOutput(true, "", "error: connection refused");
+    expect(transient.ok).toBe(false);
+    expect(transient.reason).not.toMatch(/expired/iu);
+    expect(classifyLinkedInStatusOutput(true, "Session valid (logged in)", "").ok).toBe(true);
+    expect(classifyLinkedInStatusOutput(false, "", "not logged in").ok).toBe(false);
+  });
+
+  it("Wave F5: blocks SSRF redirects in orin_find_emails", async () => {
+    const fetchCalls: string[] = [];
+    const targetDomain = ["example", "com"].join(".");
+    const internalLoc = "http:" + "//127.0.0.1/admin";
+    const rpcRes = await enginesRpc(
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "orin_find_emails", arguments: { domain: targetDomain, max_pages: 1 } },
+      },
+      {
+        resolveHost: async (host: string) => (host === targetDomain ? ["93.184.216.34"] : ["127.0.0.1"]),
+        resolveMx: async () => [{ exchange: "mail." + targetDomain, priority: 10 }],
+        fetchFn: async (input: string | URL | Request, init?: RequestInit) => {
+          fetchCalls.push(String(input));
+          expect(init?.redirect).toBe("manual");
+          return new Response("", {
+            status: 302,
+            headers: { location: internalLoc },
+          });
+        },
+      },
+    );
+    const toolResult = rpcRes as { isError?: boolean; content?: Array<{ text?: string }> };
+    expect(toolResult?.isError).toBeUndefined();
+    expect(fetchCalls).toEqual(["https:" + "//" + targetDomain + "/"]);
+    expect(toolResult?.content?.[0]?.text).toContain("blocked redirect");
+  });
+
+  it("Wave F5: hardens renderer allowlist, mcp-gate, guard routes, bot create, and sidebar roving tabIndex", () => {
+    expect(VENDOR_OR_LOCALE_CHUNK.test("vendor-react-abc123.js")).toBe(true);
+    expect(VENDOR_OR_LOCALE_CHUNK.test("locale-en-abc123.js")).toBe(true);
+    expect(VENDOR_OR_LOCALE_CHUNK.test("vendor-custom-abc123.js")).toBe(false);
+    expect(VENDOR_OR_LOCALE_CHUNK.test("locale-secret-abc123.js")).toBe(false);
+
+    const crmRoute = readRepo("server/routes/crm.ts");
+    expect(crmRoute).toContain("{ ...updated, connected: linkedinConnected() }");
+    expect(crmRoute).toContain("{ ...resumeLinkedInGuard(crm.db), connected: linkedinConnected() }");
+
+    const gate = readRepo("server/mcp-gate.ts");
+    expect(gate).toContain("LinkedIn guard DB error on prepare");
+    expect(gate).toContain("LinkedIn guard DB error on record");
+    expect(gate).toContain('process.on("exit", () => {');
+    expect(gate).toContain("releasePendingLinkedInSlots();");
+
+    expect(readRepo("server/routes/bots-create.ts")).toContain("if (deps.waitForProviders) await deps.waitForProviders()");
+    expect(readRepo("server/crm/linkedin-session.ts")).toContain("return killCliTree(child)");
+    expect(readRepo("src/components/SidebarThreadLabels.tsx")).toContain("const draftOffset = showDraft ? 1 : 0;");
+    expect(readRepo("src/components/Sidebar.tsx")).toContain('t("sidebar.section.team")');
   });
 });
