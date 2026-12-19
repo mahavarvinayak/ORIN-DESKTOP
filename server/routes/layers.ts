@@ -11,7 +11,7 @@ import { createFetchDownloader, spawnRunner } from "../layers/installer.ts";
 import type { LoadedLayer } from "../layers/loader.ts";
 import type { UninstallResult } from "../layers/lifecycle.ts";
 import type { LayerRegistry, LayerStatus, RegisteredLayer } from "../layers/registry.ts";
-import { createLayerStateStore, type LayerState } from "../layers/store.ts";
+import { createLayerStateStore, DEFAULT_DISABLED_LAYER_IDS, type LayerState } from "../layers/store.ts";
 import { isPathSafeLayerId } from "../layers/validator.ts";
 import { ownerOrAdmin } from "../request-auth.ts";
 import { PASS, type RouteContext, type RouteHandler } from "./pass.ts";
@@ -94,7 +94,9 @@ function layerRow(entry: RegisteredLayer, deps: LayerRoutesDeps): LayerRow {
     version: layer.manifest.version,
     status,
     health: state?.lastHealth?.status ?? (installed ? "ready" : "unknown"),
-    enabled: state?.enabled ?? status === "enabled",
+    // No state file yet: the store's default-enabled rule decides (go and
+    // google-maps-scraper start disabled), not the registry's optimistic status.
+    enabled: state?.enabled ?? !DEFAULT_DISABLED_LAYER_IDS.has(id),
     installed,
     installing: deps.lifecycle?.isInstalling?.(id) ?? false,
     error: deps.lifecycle?.lastError?.(id) ?? null,

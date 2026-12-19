@@ -565,22 +565,25 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
   }, [kickParallax]);
 
   const displayLayers = layers.length > 0 ? layers : FALLBACK_LAYERS;
-  const totalLayers = displayLayers.length;
+  // Opt-in layers (Helper Runtime/Go, Google Maps Finder) start disabled and are
+  // never provisioned during setup, so progress counts enabled layers only.
+  const countedLayers = layers.length > 0 ? layers.filter((l) => l.enabled !== false) : displayLayers;
+  const totalLayers = countedLayers.length;
 
   const isLayerReady = (l: LayerRow) =>
     l.installed === true || l.health === "ready" || l.health === "ok" || l.health === "healthy";
 
   const readyCount = useMemo(() => {
     if (layers.length === 0) return 0;
-    return layers.filter(isLayerReady).length;
+    return layers.filter((l) => l.enabled !== false && isLayerReady(l)).length;
   }, [layers]);
 
   const failedLayers = useMemo(
-    () => layers.filter((l) => Boolean(l.error) && !isLayerReady(l)),
+    () => layers.filter((l) => l.enabled !== false && Boolean(l.error) && !isLayerReady(l)),
     [layers],
   );
   const installingLayers = useMemo(
-    () => layers.filter((l) => l.installing === true),
+    () => layers.filter((l) => l.enabled !== false && l.installing === true),
     [layers],
   );
 
@@ -605,7 +608,7 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
   }, [failedLayers]);
 
   const progressPct = totalLayers > 0 ? Math.round((readyCount / totalLayers) * 100) : 0;
-  const installComplete = layers.length > 0 && readyCount >= totalLayers && elapsedMs >= MIN_SHOWCASE_MS;
+  const installComplete = layers.length > 0 && totalLayers > 0 && readyCount >= totalLayers && elapsedMs >= MIN_SHOWCASE_MS;
   const settledWithErrors =
     layers.length > 0 && installingLayers.length === 0 && failedLayers.length > 0 && readyCount + failedLayers.length >= totalLayers;
   doneRef.current = installComplete || settledWithErrors;
@@ -826,6 +829,7 @@ export function InstallerStep({ onComplete }: InstallerStepProps) {
                         : done
                           ? "border-emerald-400/30 bg-emerald-500/[0.06]"
                           : "border-white/15 bg-white/[0.02]",
+                      layer.enabled === false && "opacity-45",
                     )}
                   >
                     {done ? (
