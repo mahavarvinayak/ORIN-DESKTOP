@@ -43,11 +43,10 @@ if not defined ORIN_CLOUD_BROKER_URL (
   set "ORIN_CLOUD_BROKER_URL=https://orin-cloud-broker.mahavarvinayak.workers.dev"
 )
 echo [INFO] ORIN_CLOUD_BROKER_URL=!ORIN_CLOUD_BROKER_URL!
-if defined ORIN_UPDATE_URL (
-  echo [INFO] ORIN_UPDATE_URL=!ORIN_UPDATE_URL!
-) else (
-  echo [INFO] ORIN_UPDATE_URL not set - building without auto-update feed.
+if not defined ORIN_UPDATE_URL (
+  set "ORIN_UPDATE_URL=https://github.com/mahavarvinayak/ORIN-Releases-/releases/latest/download"
 )
+echo [INFO] ORIN_UPDATE_URL=!ORIN_UPDATE_URL!
 call pnpm package:win
 if errorlevel 1 (
   echo [ERROR] pnpm package:win failed.

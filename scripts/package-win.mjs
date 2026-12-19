@@ -54,7 +54,7 @@ if ((result.status ?? 1) === 0 && updateUrl) {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const ver = pkg.version || "0.1.0";
   console.log("");
-  console.log("[package-win] Upload these files from release\\ to your Cloudflare R2 bucket:");
+  console.log("[package-win] Upload these files from release\\ to your update host (GitHub Releases / R2):");
   console.log("  - latest.yml");
   console.log(`  - ORIN-${ver}-setup.exe.blockmap`);
   console.log(`  - ORIN-${ver}-setup.exe`);
