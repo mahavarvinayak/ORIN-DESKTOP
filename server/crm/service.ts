@@ -47,6 +47,7 @@ export function getCrmService(): CrmService {
   const db = openCrmDatabase(join(DATA_DIR, "crm.sqlite"));
   applyCrmSchema(db, readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
   applyCrmSchema(db, readFileSync(new URL("./migrations/002_outbox.sql", import.meta.url), "utf8"));
+  applyCrmSchema(db, readFileSync(new URL("./migrations/003_campaigns.sql", import.meta.url), "utf8"));
   applyCrmSchema(db, readFileSync(new URL("./migrations/004_saved_views.sql", import.meta.url), "utf8"));
   applyCrmSchema(db, readFileSync(new URL("./migrations/005_linkedin_copilot.sql", import.meta.url), "utf8"));
   applyLinkedInCopilotColumns(db);

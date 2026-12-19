@@ -169,15 +169,15 @@ export function PluginsPanel() {
       if (result.ok) {
         setNotice(
           action === "connect"
-            ? "LinkedIn MCP connected."
+            ? "LinkedIn connected."
             : action === "test"
-              ? "LinkedIn MCP connection verified."
+              ? "LinkedIn connection verified."
               : "LinkedIn disconnected.",
         );
       } else {
         setError(
           result.needs === "linkedin-mcp"
-            ? "LinkedIn MCP server is not running yet. Finish ORIN Engine installation or restart ORIN."
+            ? "LinkedIn Connector is not ready yet. Finish ORIN Engine installation or restart ORIN."
             : `LinkedIn ${action} did not succeed.`,
         );
       }
@@ -342,7 +342,7 @@ export function PluginsPanel() {
                     </span>
                   </div>
                   <p className="truncate text-[12px] text-ink-secondary">
-                    {linkedin?.account || "Powered by ORIN's local LinkedIn MCP server."}
+                    {linkedin?.account || "Powered by ORIN's local LinkedIn Connector."}
                   </p>
                 </div>
               </div>
@@ -383,7 +383,7 @@ export function PluginsPanel() {
 
             <p className="flex items-center gap-2 border-t border-hairline pt-2.5 text-[11px] text-ink-tertiary">
               <ShieldCheck size={13} className="shrink-0" aria-hidden="true" />
-              Your LinkedIn session runs locally on this machine via LinkedIn MCP. No cloud credentials are stored.
+              Your LinkedIn session runs locally on this machine via ORIN&apos;s LinkedIn Connector. No cloud credentials are stored.
             </p>
           </section>
         </div>

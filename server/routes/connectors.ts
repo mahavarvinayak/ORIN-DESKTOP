@@ -68,6 +68,7 @@ export function createConnectorRoutes(deps: ConnectorRouteDeps): RouteHandler {
             configured: cloud.configured,
             credentialStore: "ok",
             services: cloud.services,
+            ...(cloud.error ? { error: cloud.error } : {}),
           });
         }
         return json(res, 200, {
@@ -91,13 +92,9 @@ export function createConnectorRoutes(deps: ConnectorRouteDeps): RouteHandler {
         const alias = typeof body.alias === "string" ? body.alias : undefined;
         const cloud = await authorizeEmailViaCloudBroker(m[1]!, null, alias);
         if (cloud.status !== 200) return json(res, cloud.status, { error: cloud.error });
-        deps.routineHoldsConnections("added");
-        deps.connectionHealth.added("app", m[1]!, auth.kind === "session" ? auth.session.email ?? null : null);
         return json(res, 200, { url: cloud.url, redirectUrl: cloud.redirectUrl });
       }
       const started = await composio.authorizeService(cfg, m[1]!, body.alias);
-      deps.routineHoldsConnections("added");
-      deps.connectionHealth.added("app", m[1]!, auth.kind === "session" ? auth.session.email ?? null : null);
       return json(res, 200, started);
     }
     m = path.match(/^\/api\/connectors\/([\w-]+)\/accounts\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})$/);
@@ -108,10 +105,30 @@ export function createConnectorRoutes(deps: ConnectorRouteDeps): RouteHandler {
         const cloud = await removeEmailViaCloudBroker(m[1]!, m[2]!);
         if (cloud.status !== 200) return json(res, cloud.status, { error: cloud.error });
         deps.routineHoldsConnections("removed");
+        if (cloud.removed.length > 0) {
+          deps.connectionHealth.removed("app", m[1]!);
+          if (m[1] === "gmail" || m[1] === "outlook") {
+            const check = await listConnectedEmailViaCloudBroker();
+            if (!check.error && !check.services[m[1]!]?.connected) {
+              try {
+                const { getCrmService } = await import("../crm/service.ts");
+                const { mailOAuthToolkitFor, upsertConnection } = await import("../crm/connections.ts");
+                const repo = getCrmService().repositories.connections;
+                const row = repo.get("mail");
+                if (row?.provider === "composio" && row.status === "connected" && mailOAuthToolkitFor(row) === m[1]) {
+                  upsertConnection(repo, "mail", { status: "disconnected", account: "", meta: { disconnectedAt: new Date().toISOString() } });
+                }
+              } catch {
+                // Non-fatal if CRM DB isn't initialized yet.
+              }
+            }
+          }
+        }
         return json(res, 200, { ok: true, removed: cloud.removed });
       }
       const removed = await composio.removeAccount(cfg, m[1]!, m[2]!);
       deps.routineHoldsConnections("removed");
+      deps.connectionHealth.removed("app", m[1]!);
       return json(res, 200, removed);
     }
     m = path.match(/^\/api\/connectors\/([\w-]+)$/);
@@ -165,8 +182,6 @@ export function createConnectorRoutes(deps: ConnectorRouteDeps): RouteHandler {
         } else {
           started = await composio.authorizeService(cfg, connector.slug, alias);
         }
-        deps.routineHoldsConnections("added");
-        deps.connectionHealth.added("app", connector.slug, auth.kind === "session" ? auth.session.email ?? null : null);
         return json(res, 200, started);
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);

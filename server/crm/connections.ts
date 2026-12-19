@@ -324,7 +324,7 @@ export async function completeMailOAuth(
   const toolkit = oauthToolkit(repository);
   const service = await deps.status(toolkit);
   const rawAccount = service.account || repository.get("mail")?.account || "";
-  const account = rawAccount || (service.connected ? (toolkit === "outlook" ? "Outlook account" : "Gmail account") : "");
+  const account = /^(?:gmail|outlook) account$/iu.test(rawAccount.trim()) ? "" : rawAccount;
   if (service.connected) {
     upsertConnection(repository, "mail", {
       provider: "composio",

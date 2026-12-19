@@ -350,6 +350,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
         }
         const response = await fetch(`${config.url}/models`, {
           headers: modelHeaders,
+          redirect: "error",
           signal: AbortSignal.timeout(8_000),
         });
         if (!response.ok) return;
@@ -399,7 +400,9 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
               option.contextWindow = window;
               servingWindows.set(option.id, window);
             }
-          } catch {}
+          } catch (err) {
+        console.warn("[openai-compat] /models refresh failed:", err instanceof Error ? err.message : String(err));
+      }
         }
         const freeTools = await freeTier() ? freeToolModels(rows) : [];
         const ranked = rankChatModels(options);
@@ -410,7 +413,9 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
           ordered.unshift({ id: config.model, label: config.model, ...(contextWindow ? { contextWindow } : {}), custom: true });
         }
         catalog = { default: config.model ?? freeDefault(freeTools) ?? ordered[0].id, options: ordered };
-      } catch {}
+      } catch (err) {
+        console.warn("[openai-compat] /models refresh failed:", err instanceof Error ? err.message : String(err));
+      }
     };
     const loading = apiKey ? Promise.all([
       config.model ? null : freeTier().then((free) => {

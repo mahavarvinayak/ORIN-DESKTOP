@@ -106,6 +106,7 @@ describe("Phase F1: Strict AI assignment, streaming tool calls, LinkedIn session
       ).toBe(true);
 
       const profileDir = linkedinProfileDir(dir);
+      expect(profileDir).toContain(join("linkedin-profile", "profile"));
       mkdirSync(profileDir, { recursive: true });
       writeFileSync(join(profileDir, "Preferences"), "{}", "utf8");
       expect(isManagedLinkedInRowConnected({ status: "connected", meta: "{}" }, dir)).toBe(true);

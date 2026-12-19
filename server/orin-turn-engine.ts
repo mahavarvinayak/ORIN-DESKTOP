@@ -495,7 +495,8 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
       try {
         const liRow = getCrmService().repositories.connections.get("linkedin");
         liConnected = isManagedLinkedInRowConnected(liRow, DATA_DIR);
-      } catch {
+      } catch (err) {
+        console.warn("[orin] failed to check LinkedIn connection state:", err instanceof Error ? err.message : String(err));
         liConnected = false;
       }
       if (liConnected) {
@@ -708,7 +709,7 @@ export function createOrinTurnEngine(deps: OrinTurnEngineDeps) {
           },
           model: () => {
             const live = store.bot(bot.id);
-            const resolvedModel = resolveAssignedInstance(live?.modelSelection ?? selection);
+            const resolvedModel = resolveAssignedInstance(selection.instanceId ? selection : (live?.modelSelection ?? selection));
             return resolvedModel && typeof resolvedModel.instance.generateText === "function"
               ? { ok: true, instance: resolvedModel.instance }
               : { ok: false, refusal: "no engine" };

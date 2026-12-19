@@ -137,7 +137,7 @@ export type BrokerServicesMap = Record<string, {
 
 export async function listConnectedEmailViaCloudBroker(
   licenseKey?: string | null,
-): Promise<{ configured: boolean; services: BrokerServicesMap }> {
+): Promise<{ configured: boolean; services: BrokerServicesMap; error?: string }> {
   const baseUrl = orinCloudBrokerUrl();
   if (!baseUrl) return { configured: false, services: {} };
   const key = licenseKey?.trim() || (await readActiveOrinLicenseKey());
@@ -148,7 +148,10 @@ export async function listConnectedEmailViaCloudBroker(
       headers: await brokerHeaders(key, false),
       signal: AbortSignal.timeout(BROKER_TIMEOUT_MS),
     });
-    if (!res.ok) return { configured: true, services: {} };
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+      return { configured: true, services: {}, error: errBody?.error ?? `Cloud broker returned HTTP ${res.status}.` };
+    }
     const body = (await res.json().catch(() => null)) as {
       items?: Array<Record<string, unknown> & {
         id?: string;
@@ -156,6 +159,13 @@ export async function listConnectedEmailViaCloudBroker(
         toolkit?: { slug?: string } | string;
         appName?: string;
         alias?: string;
+        email?: string;
+      }>;
+      pendingItems?: Array<Record<string, unknown> & {
+        id?: string;
+        status?: string;
+        toolkit?: { slug?: string } | string;
+        appName?: string;
       }>;
     } | null;
     const services: BrokerServicesMap = {};
@@ -167,26 +177,32 @@ export async function listConnectedEmailViaCloudBroker(
       ).toLowerCase();
       if (!slug) continue;
       const status = String(item.status ?? "ACTIVE").toUpperCase();
-      const label = extractConnectedAccountLabel(item);
+      if (status !== "ACTIVE") continue;
+      const label = (typeof item.email === "string" && EMAIL_RE.test(item.email.trim()) ? item.email.trim() : "") || extractConnectedAccountLabel(item);
       const entry = services[slug] ?? { connected: false, pending: false, status: "not_connected", accounts: [] };
       entry.accounts.push({
         id: String(item.id ?? slug),
-        status,
+        status: "ACTIVE",
         ...(label ? { alias: label } : {}),
       });
-      if (status === "ACTIVE") {
-        entry.connected = true;
-        entry.pending = false;
-        entry.status = "ACTIVE";
-      } else if (!entry.connected && /^(INITIATED|INITIALIZING|PENDING)$/.test(status)) {
-        entry.pending = true;
-        entry.status = status;
-      }
+      entry.connected = true;
+      entry.pending = false;
+      entry.status = "ACTIVE";
       services[slug] = entry;
     }
+    for (const item of body?.pendingItems ?? []) {
+      const slug = (
+        typeof item.toolkit === "string"
+          ? item.toolkit
+          : item.toolkit?.slug ?? item.appName ?? ""
+      ).toLowerCase();
+      if (!slug || services[slug]?.connected) continue;
+      const status = String(item.status ?? "PENDING").toUpperCase();
+      services[slug] = { connected: false, pending: true, status, accounts: [] };
+    }
     return { configured: true, services };
-  } catch {
-    return { configured: true, services: {} };
+  } catch (err) {
+    return { configured: true, services: {}, error: err instanceof Error ? err.message : "Could not reach ORIN Cloud Broker." };
   }
 }
 

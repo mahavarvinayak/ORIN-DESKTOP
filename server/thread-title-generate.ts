@@ -25,7 +25,7 @@ export async function generateThreadTitle(
     void slots.run(async () => {
       expiry.signal.throwIfAborted();
       const reply = await provider.generateText!(prompt, source === "call" ? { signal: expiry.signal }
-        : { signal: expiry.signal, timeoutMs, maxOutputTokens: 512, finalTextOnly: true });
+        : { signal: expiry.signal, timeoutMs, maxOutputTokens: 1536, finalTextOnly: true });
       if (expiry.signal.aborted) return;
       const title = titleFromLlm(reply);
       if (title === null) warn("rejected-output");

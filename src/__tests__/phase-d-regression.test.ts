@@ -767,7 +767,7 @@ describe("Phase D: build scripts, gitignore, and untouched-file invariants", () 
     }
   });
 
-  it("keeps server/orin-token-optimizer.ts, layers/linkedin-*, and electron-builder.yml untouched since 75eb50a", () => {
+  it("keeps server/orin-token-optimizer.ts and layers/linkedin-* untouched since 75eb50a and wires custom uninstall hook", () => {
     expect(existsSync(join(REPO_ROOT, "server", "orin-token-optimizer.ts"))).toBe(true);
     if (!existsSync(join(REPO_ROOT, ".git"))) return;
 
@@ -780,6 +780,11 @@ describe("Phase D: build scripts, gitignore, and untouched-file invariants", () 
 
     expect(changed.filter((f) => f === "server/orin-token-optimizer.ts")).toEqual([]);
     expect(changed.filter((f) => f.startsWith("layers/linkedin-"))).toEqual([]);
-    expect(changed.filter((f) => f === "electron-builder.yml")).toEqual([]);
+    const builderYml = readFileSync(join(REPO_ROOT, "electron-builder.yml"), "utf8");
+    expect(builderYml).toContain("include: build/installer.nsh");
+    const nsh = readFileSync(join(REPO_ROOT, "build", "installer.nsh"), "utf8");
+    expect(nsh).toContain("$APPDATA\\ORIN");
+    expect(nsh).toContain("$PROFILE\\.orin\\engines");
+    expect(nsh).not.toMatch(/Delete\s+"\$PROFILE\\\.orin\\(messages\.db|crm\.sqlite|workspaces)/i);
   });
 });

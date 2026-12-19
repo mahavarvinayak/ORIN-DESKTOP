@@ -70,12 +70,12 @@ const SHOWCASE_SLIDES: ShowcaseSlide[] = [
   },
   {
     id: "crm",
-    eyebrow: "03 / LOCAL SQLITE CRM",
+    eyebrow: "03 / LOCAL CRM",
     title: "Zero-Cloud Pipeline & ICP Scoring",
     subtitle:
-      "Every lead, candidate, campaign, and outbox sequence lives in your local SQLite database — fast, private, and instantly filterable.",
+      "Every lead, candidate, campaign, and outbox sequence lives on your computer — fast, private, and instantly filterable.",
     metricLabel: "STORAGE ENGINE",
-    metricValue: "100% Local SQLite",
+    metricValue: "100% Local Storage",
     badge: "Offline-Ready CRM",
   },
   {
@@ -220,9 +220,9 @@ function ParallaxScene({
 
 function RosterPreview() {
   const agents = [
-    { name: "Scout · Lead Hunter", model: "Gemini 2.5 Pro", active: true, state: "Enriching 42 SaaS founders" },
+    { name: "Scout · Prospect Research", model: "Gemini 2.5 Pro", active: true, state: "Enriching 42 SaaS founders" },
     { name: "Closer · Cold Email", model: "Claude Sonnet", active: false, state: "Drafting 3-step sequence" },
-    { name: "Linker · LinkedIn MCP", model: "Local Ollama", active: false, state: "Verified 18 founder profiles" },
+    { name: "Linker · LinkedIn Connector", model: "Local Ollama", active: false, state: "Verified 18 founder profiles" },
     { name: "Analyst · ICP Grader", model: "GPT-4o-mini", active: false, state: "Scored 120 leads (avg 84)" },
   ];
   return (
@@ -254,7 +254,7 @@ function RosterPreview() {
             <span className="font-mono text-emerald-300">skill: icp-enricher</span>
           </div>
           <p className="mt-1.5 text-[11px] leading-4 text-slate-300">
-            Found 42 Series-A B2B founders in US/UK matching your ICP. Verified work emails and synced 38 qualified records to SQLite CRM.
+            Found 42 Series-A B2B founders in US/UK matching your ICP. Verified work emails and synced 38 qualified records to Local CRM.
           </p>
           <div className="mt-2 flex flex-wrap gap-1.5">
             <span className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-[9px] text-slate-300">
@@ -366,10 +366,10 @@ function CrmPreview() {
 
 function SkillsPreview() {
   const matched = [
-    { name: "icp-account-scoring", score: "0.97" },
-    { name: "linkedin-hook-extractor", score: "0.94" },
-    { name: "smtp-warmup-guard", score: "0.91" },
-    { name: "apollo-domain-enricher", score: "0.88" },
+    { name: "icp-account-scoring", tag: "Scoring" },
+    { name: "linkedin-hook-extractor", tag: "LinkedIn" },
+    { name: "cold-email-outreach", tag: "Email" },
+    { name: "domain-research", tag: "Research" },
   ];
   return (
     <div className="space-y-3">
@@ -378,7 +378,7 @@ function SkillsPreview() {
       </div>
       <div className="flex items-center gap-2 font-mono text-[9.5px] text-slate-400">
         <Database className="size-3 text-amber-300" />
-        <span>Auto-selected 4 of 334 local skills in 18ms</span>
+        <span>ORIN automatically matches relevant playbooks from your local skills library</span>
       </div>
       <div className="grid grid-cols-2 gap-2">
         {matched.map((s) => (
@@ -387,7 +387,7 @@ function SkillsPreview() {
             className="flex items-center justify-between rounded-lg border border-amber-300/20 bg-amber-300/[0.06] px-2.5 py-2"
           >
             <span className="truncate font-mono text-[10px] text-amber-100">{s.name}</span>
-            <span className="ms-2 font-mono text-[9.5px] text-emerald-300">{s.score}</span>
+            <span className="ms-2 font-mono text-[9.5px] text-emerald-300">{s.tag}</span>
           </div>
         ))}
       </div>
@@ -400,7 +400,7 @@ function OutreachPreview() {
     <div className="grid grid-cols-2 gap-3">
       <div className="rounded-lg border border-sky-400/20 bg-sky-400/[0.05] p-3">
         <div className="flex items-center justify-between">
-          <span className="font-mono text-[10px] font-semibold text-sky-200">LINKEDIN MCP</span>
+          <span className="font-mono text-[10px] font-semibold text-sky-200">LINKEDIN CONNECTOR</span>
           <span className="size-2 rounded-full bg-emerald-400" />
         </div>
         <p className="mt-1.5 text-[11px] leading-4 text-slate-300">
@@ -419,7 +419,7 @@ function OutreachPreview() {
           <span className="size-2 rounded-full bg-emerald-400" />
         </div>
         <p className="mt-1.5 text-[11px] leading-4 text-slate-300">
-          Connect any provider via SMTP/IMAP app password or 1-click Composio OAuth.
+          Connect any provider via SMTP/IMAP app password or 1-click OAuth sign-in.
         </p>
         <div className="mt-2.5 space-y-1 font-mono text-[9.5px] text-slate-400">
           <div className="flex justify-between"><span>Gmail / Outlook</span><span className="text-amber-200">1-Click OAuth</span></div>

@@ -13,6 +13,9 @@ export function resolveUpdateFeedUrl(env: NodeJS.ProcessEnv = process.env): stri
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    const host = parsed.hostname.toLowerCase();
+    const isLoopback = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+    if (parsed.protocol === "http:" && !isLoopback) return "";
     if (parsed.username || parsed.password) return "";
     return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
   } catch {

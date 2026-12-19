@@ -4,6 +4,28 @@ export interface ModelRowMeta {
   type?: unknown;
   architecture?: unknown;
   task?: unknown;
+  deprecated?: unknown;
+  status?: unknown;
+  active?: unknown;
+  archived?: unknown;
+  sunset?: unknown;
+  deprecation_date?: unknown;
+}
+
+/** True when a provider model record explicitly marks itself deprecated, retired, archived, inactive, or past sunset. */
+export function isDeprecatedModelRow(meta: ModelRowMeta | undefined, nowMs: number = Date.now()): boolean {
+  if (!meta) return false;
+  if (meta.deprecated === true || meta.active === false || meta.archived === true) return true;
+  if (typeof meta.status === "string" && /^(?:deprecated|retired|sunset|disabled|inactive|archived)$/i.test(meta.status.trim())) {
+    return true;
+  }
+  for (const raw of [meta.sunset, meta.deprecation_date]) {
+    if (typeof raw === "string" && raw.trim()) {
+      const ts = Date.parse(raw.trim());
+      if (Number.isFinite(ts) && ts <= nowMs) return true;
+    }
+  }
+  return false;
 }
 
 const NON_CHAT_TYPES = new Set([
@@ -53,6 +75,7 @@ function normalizeIdForCheck(raw: string): string {
 
 function metaRejectsChat(meta: ModelRowMeta | undefined): boolean {
   if (!meta) return false;
+  if (isDeprecatedModelRow(meta)) return true;
   if (typeof meta.type === "string" && NON_CHAT_TYPES.has(meta.type.trim().toLowerCase())) {
     return true;
   }

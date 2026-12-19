@@ -169,7 +169,7 @@ export async function fetchEndpointModels(
     const models: PreviewModelOption[] = [];
     for (const item of rows) {
       if (!item || typeof item !== "object") continue;
-      const row = item as { id?: unknown; name?: unknown; display_name?: unknown; type?: unknown; architecture?: unknown; task?: unknown };
+      const row = item as { id?: unknown; name?: unknown; display_name?: unknown; type?: unknown; architecture?: unknown; task?: unknown; deprecated?: unknown; status?: unknown; active?: unknown; archived?: unknown; sunset?: unknown; deprecation_date?: unknown };
       if (typeof row.id !== "string" || !row.id.trim()) continue;
       let id = row.id.trim();
       if (host === "generativelanguage.googleapis.com") {

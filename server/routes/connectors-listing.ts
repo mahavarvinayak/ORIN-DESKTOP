@@ -43,8 +43,9 @@ export function createConnectorListingRoutes(deps: ConnectorListingDeps): RouteH
           return json(res, 200, {
             configured: cloud.configured,
             credentialStore: "ok",
-            inventoryComplete: true,
+            inventoryComplete: !cloud.error,
             services: cloud.services,
+            ...(cloud.error ? { error: cloud.error } : {}),
           });
         }
         return json(res, 200, {

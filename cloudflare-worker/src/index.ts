@@ -57,6 +57,100 @@ const ALLOWED_EMAIL_EXECUTE_TOOLS: Record<string, string> = {
   OUTLOOK_OUTLOOK_SEND_EMAIL: "outlook",
 };
 
+const PROFILE_LOOKUP_TOOLS: Record<string, string[]> = {
+  gmail: ["GMAIL_GET_PROFILE"],
+  outlook: ["OUTLOOK_OUTLOOK_GET_PROFILE", "OUTLOOK_GET_PROFILE"],
+};
+
+function extractEmailFromObject(input: unknown): string | null {
+  const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/u;
+  const emailKeys = ["emailAddress", "email", "mail", "userPrincipalName", "address", "username"];
+  const queue: Array<{ val: unknown; depth: number }> = [{ val: input, depth: 0 }];
+  const seen = new Set<object>();
+  while (queue.length > 0) {
+    const { val, depth } = queue.shift()!;
+    if (!val || typeof val !== "object" || depth > 4 || seen.has(val)) continue;
+    seen.add(val);
+    const rec = val as Record<string, unknown>;
+    for (const k of emailKeys) {
+      const candidate = rec[k];
+      if (typeof candidate === "string" && emailRe.test(candidate.trim())) return candidate.trim();
+    }
+    for (const child of Object.values(rec)) {
+      if (child && typeof child === "object") queue.push({ val: child, depth: depth + 1 });
+    }
+  }
+  return null;
+}
+
+interface ComposioConnectedItem {
+  id?: string;
+  status?: string;
+  toolkit?: { slug?: string } | string;
+  appName?: string;
+  alias?: string;
+  email?: string;
+  [key: string]: unknown;
+}
+
+async function fetchAllConnectedAccounts(entityId: string, apiKey: string): Promise<{ ok: true; items: ComposioConnectedItem[] } | { ok: false; status: number }> {
+  const items: ComposioConnectedItem[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 5; page += 1) {
+    const qs = new URLSearchParams({ user_ids: entityId, limit: "100" });
+    if (cursor) qs.set("cursor", cursor);
+    const upstream = await fetch(`${COMPOSIO_API_BASE}/connected_accounts?${qs.toString()}`, {
+      headers: { "x-api-key": apiKey },
+    });
+    if (!upstream.ok) return { ok: false, status: upstream.status };
+    const data = (await upstream.json().catch(() => null)) as { items?: ComposioConnectedItem[]; next_cursor?: string | null } | null;
+    if (Array.isArray(data?.items)) items.push(...data.items);
+    const next = typeof data?.next_cursor === "string" && data.next_cursor.trim() ? data.next_cursor.trim() : undefined;
+    if (!next) break;
+    cursor = next;
+  }
+  return { ok: true, items };
+}
+
+async function resolveAccountEmail(env: Env, entityId: string, accountId: string, toolkit: string): Promise<string | null> {
+  const cacheKey = `profile:${entityId}:${accountId}`;
+  if (env.ORIN_LICENSES) {
+    const cached = await env.ORIN_LICENSES.get(cacheKey).catch(() => null);
+    if (cached && cached !== "__none__") return cached;
+    if (cached === "__none__") return null;
+  }
+  const candidates = PROFILE_LOOKUP_TOOLS[toolkit];
+  if (!candidates?.length) return null;
+  for (const toolSlug of candidates) {
+    try {
+      const sessionRes = await fetch(`${COMPOSIO_API_BASE}/tool_router/session`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-api-key": env.COMPOSIO_API_KEY },
+        body: JSON.stringify({ user_id: entityId, toolkits: { enable: [toolkit] }, tools: { [toolkit]: { enable: [toolSlug] } } }),
+      });
+      if (!sessionRes.ok) continue;
+      const sessionData = (await sessionRes.json().catch(() => null)) as { session_id?: string } | null;
+      if (!sessionData?.session_id) continue;
+      const execRes = await fetch(`${COMPOSIO_API_BASE}/tool_router/session/${encodeURIComponent(sessionData.session_id)}/execute`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-api-key": env.COMPOSIO_API_KEY },
+        body: JSON.stringify({ tool_slug: toolSlug, arguments: {}, account: accountId }),
+      });
+      if (!execRes.ok) continue;
+      const execData = (await execRes.json().catch(() => null)) as { data?: unknown } | null;
+      const email = extractEmailFromObject(execData?.data);
+      if (email) {
+        if (env.ORIN_LICENSES) await env.ORIN_LICENSES.put(cacheKey, email, { expirationTtl: 86_400 }).catch(() => {});
+        return email;
+      }
+    } catch {
+      // Try next candidate tool silently.
+    }
+  }
+  if (env.ORIN_LICENSES) await env.ORIN_LICENSES.put(cacheKey, "__none__", { expirationTtl: 1_800 }).catch(() => {});
+  return null;
+}
+
 const MAX_EXECUTE_BODY_BYTES = 256 * 1024;
 
 const COMPOSIO_API_BASE = "https://backend.composio.dev/api/v3";
@@ -208,6 +302,12 @@ async function verifyLicenseKey(
       keys.add(`revoked:${hwTrim.toUpperCase()}`);
       keys.add(`revoked:${hwTrim.toLowerCase()}`);
     }
+    const presentedHwTrim = hardwareId?.trim();
+    if (presentedHwTrim) {
+      keys.add(`revoked:${presentedHwTrim}`);
+      keys.add(`revoked:${presentedHwTrim.toUpperCase()}`);
+      keys.add(`revoked:${presentedHwTrim.toLowerCase()}`);
+    }
     const results = await Promise.all([...keys].map((k) => env.ORIN_LICENSES.get(k)));
     if (results.some(Boolean)) {
       return { ok: false, error: "This ORIN license has been revoked." };
@@ -285,7 +385,10 @@ export default {
         return jsonResponse({ ok: false, error: check.error }, 403);
       }
 
-      const entityId = `orin_${check.fingerprint}`;
+      const hwNorm = hwHeader.trim().toUpperCase();
+      const entityId = hwNorm
+        ? `orin_${(await sha256Hex(`${check.fingerprint}:${hwNorm}`)).slice(0, 24)}`
+        : `orin_${check.fingerprint}`;
 
       if (request.method === "POST" && path === "/composio/authorize") {
         const body = (await request.json().catch(() => null)) as { toolkit?: string; redirectUri?: string; alias?: string } | null;
@@ -482,14 +585,28 @@ export default {
       }
 
       if (request.method === "GET" && path === "/composio/connected") {
-        const upstream = await fetch(
-          `${COMPOSIO_API_BASE}/connected_accounts?user_ids=${encodeURIComponent(entityId)}`,
-          {
-            headers: { "x-api-key": env.COMPOSIO_API_KEY },
-          },
-        );
-        const data = await upstream.json().catch(() => ({ items: [] }));
-        return jsonResponse(data, upstream.status);
+        const listed = await fetchAllConnectedAccounts(entityId, env.COMPOSIO_API_KEY);
+        if (!listed.ok) {
+          return jsonResponse({ ok: false, error: `Could not fetch connected accounts (HTTP ${listed.status}).` }, listed.status);
+        }
+        const activeItems: ComposioConnectedItem[] = [];
+        const pendingItems: ComposioConnectedItem[] = [];
+        for (const item of listed.items) {
+          const status = String(item.status ?? "").toUpperCase();
+          const slug = (typeof item.toolkit === "string" ? item.toolkit : item.toolkit?.slug ?? item.appName ?? "").toLowerCase();
+          if (!ALLOWED_EMAIL_TOOLKITS.has(slug)) continue;
+          if (status === "ACTIVE") {
+            let enriched = item;
+            if (!extractEmailFromObject(item) && item.id) {
+              const resolved = await resolveAccountEmail(env, entityId, String(item.id), slug);
+              if (resolved) enriched = { ...item, email: resolved, alias: item.alias || resolved };
+            }
+            activeItems.push(enriched);
+          } else if (/^(INITIATED|INITIALIZING|PENDING)$/.test(status)) {
+            pendingItems.push(item);
+          }
+        }
+        return jsonResponse({ ok: true, items: activeItems, pendingItems }, 200);
       }
 
       if ((request.method === "POST" && path === "/composio/disconnect") || (request.method === "DELETE" && path.startsWith("/composio/connected/"))) {
@@ -509,32 +626,37 @@ export default {
           return jsonResponse({ ok: false, error: "Provide accountId or toolkit to disconnect." }, 400);
         }
         // Verify ownership before deleting so a license holder can only remove their own accounts.
-        const listRes = await fetch(
-          `${COMPOSIO_API_BASE}/connected_accounts?user_ids=${encodeURIComponent(entityId)}`,
-          { headers: { "x-api-key": env.COMPOSIO_API_KEY } },
-        );
-        if (!listRes.ok) {
-          return jsonResponse({ ok: false, error: `Could not verify connected accounts (HTTP ${listRes.status})` }, 502);
+        const listed = await fetchAllConnectedAccounts(entityId, env.COMPOSIO_API_KEY);
+        if (!listed.ok) {
+          return jsonResponse({ ok: false, error: `Could not verify connected accounts (HTTP ${listed.status})` }, 502);
         }
-        const listData = (await listRes.json().catch(() => ({ items: [] }))) as {
-          items?: Array<{ id?: string; toolkit?: { slug?: string } | string; appName?: string }>;
-        };
-        const matches = (listData.items ?? []).filter((item) => {
+        const matches = listed.items.filter((item) => {
           const id = String(item.id ?? "");
           const slug = (typeof item.toolkit === "string" ? item.toolkit : item.toolkit?.slug ?? item.appName ?? "").toLowerCase();
+          if (!ALLOWED_EMAIL_TOOLKITS.has(slug)) return false;
           if (requestedId) return id === requestedId;
-          return slug === requestedToolkit && ALLOWED_EMAIL_TOOLKITS.has(slug);
+          return slug === requestedToolkit;
         });
         const removed: string[] = [];
+        const failed: Array<{ id: string; status: number }> = [];
         for (const item of matches) {
           if (!item.id) continue;
-          const delRes = await fetch(`${COMPOSIO_API_BASE}/connected_accounts/${encodeURIComponent(String(item.id))}`, {
-            method: "DELETE",
-            headers: { "x-api-key": env.COMPOSIO_API_KEY },
-          });
-          if (delRes.ok || delRes.status === 404) removed.push(String(item.id));
+          const accId = String(item.id);
+          const delRes = await fetch(
+            `${COMPOSIO_API_BASE}/connected_accounts/${encodeURIComponent(accId)}?revoke_on_delete=true`,
+            { method: "DELETE", headers: { "x-api-key": env.COMPOSIO_API_KEY } },
+          );
+          if (delRes.ok || delRes.status === 404) {
+            removed.push(accId);
+            if (env.ORIN_LICENSES) await env.ORIN_LICENSES.delete(`profile:${entityId}:${accId}`).catch(() => {});
+          } else {
+            failed.push({ id: accId, status: delRes.status });
+          }
         }
-        return jsonResponse({ ok: true, removed }, 200);
+        if (failed.length > 0 && removed.length === 0) {
+          return jsonResponse({ ok: false, removed, failed, error: "Could not disconnect account from mail provider." }, 502);
+        }
+        return jsonResponse({ ok: failed.length === 0, removed, ...(failed.length ? { failed } : {}) }, failed.length ? 207 : 200);
       }
     }
 

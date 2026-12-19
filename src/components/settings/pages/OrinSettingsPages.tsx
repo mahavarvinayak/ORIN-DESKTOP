@@ -74,7 +74,7 @@ const EMAIL_PROVIDERS: EmailToolkit[] = [
 export function OrinEmailLinkedInPage() {
   const [brokerReady, setBrokerReady] = useState(false);
   const [licensed, setLicensed] = useState<boolean | null>(null);
-  const [connectedMap, setConnectedMap] = useState<Record<string, { accounts?: Array<{ id: string; alias?: string }> }>>({});
+  const [connectedMap, setConnectedMap] = useState<Record<string, { connected?: boolean; pending?: boolean; accounts?: Array<{ id: string; status?: string; alias?: string }> }>>({});
   const [linkedin, setLinkedin] = useState<ConnectionView | null>(null);
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState<string | null>(null);
@@ -87,17 +87,22 @@ export function OrinEmailLinkedInPage() {
     setLoading(true);
     try {
       const [connRes, liRes, licRes] = await Promise.allSettled([
-        api<{ configured?: boolean; services?: Record<string, { accounts?: Array<{ id: string; alias?: string }> }> }>("/api/connectors/connected"),
+        api<{ configured?: boolean; error?: string; services?: Record<string, { connected?: boolean; pending?: boolean; accounts?: Array<{ id: string; status?: string; alias?: string }> }> }>("/api/connectors/connected"),
         crmClient.connections.list(),
         api<LicenseStatusResponse>("/api/license"),
       ]);
       if (connRes.status === "fulfilled" && connRes.value) {
         setBrokerReady(Boolean(connRes.value.configured));
         setConnectedMap(connRes.value.services ?? {});
+        if (connRes.value.error) setStatusMsg({ ok: false, text: connRes.value.error });
+      } else if (connRes.status === "rejected") {
+        setStatusMsg({ ok: false, text: connRes.reason instanceof Error ? connRes.reason.message : "Could not load connected email accounts." });
       }
       if (liRes.status === "fulfilled" && Array.isArray(liRes.value)) {
         const found = liRes.value.find((c) => c.kind === "linkedin") ?? null;
         setLinkedin(found);
+      } else if (liRes.status === "rejected") {
+        setStatusMsg({ ok: false, text: liRes.reason instanceof Error ? liRes.reason.message : "Could not load LinkedIn connection status." });
       }
       if (licRes.status === "fulfilled" && licRes.value) {
         setLicensed(Boolean(licRes.value.orin?.active));
@@ -145,8 +150,15 @@ export function OrinEmailLinkedInPage() {
     setDisconnecting(busyKey);
     setStatusMsg(null);
     try {
-      await api(`/api/connectors/${encodeURIComponent(slug)}/accounts/${encodeURIComponent(accountId)}`, { method: "DELETE" });
-      setStatusMsg({ ok: true, text: `Disconnected ${display}.` });
+      const res = await api<{ ok?: boolean; removed?: string[]; error?: string }>(
+        `/api/connectors/${encodeURIComponent(slug)}/accounts/${encodeURIComponent(accountId)}`,
+        { method: "DELETE" },
+      );
+      if (res?.ok === false || (Array.isArray(res?.removed) && res.removed.length === 0)) {
+        setStatusMsg({ ok: false, text: res?.error ?? `Could not confirm disconnecting ${display}. Refresh and try again.` });
+      } else {
+        setStatusMsg({ ok: true, text: `Disconnected ${display}.` });
+      }
       await load();
     } catch (e) {
       setStatusMsg({ ok: false, text: e instanceof Error ? e.message : `Could not disconnect ${display}.` });
@@ -290,19 +302,25 @@ export function OrinEmailLinkedInPage() {
           </SettingRow>
 
           {EMAIL_PROVIDERS.map((provider) => {
-            const accounts = connectedMap[provider.slug]?.accounts ?? [];
+            const rawAccounts = connectedMap[provider.slug]?.accounts ?? [];
+            const accounts = rawAccounts.filter((acc) => !acc.status || acc.status.toUpperCase() === "ACTIVE");
             const count = accounts.length;
+            const pendingOnly = count === 0 && Boolean(connectedMap[provider.slug]?.pending);
             const isBusy = connecting === provider.slug;
             return (
               <div key={provider.slug}>
                 <SettingRow title={provider.label} subtitle={provider.blurb}>
                   <div className="flex items-center gap-2">
                     {provider.slug === "gmail" ? <GmailLogo size={18} /> : provider.slug === "outlook" ? <OutlookLogo size={18} /> : <Mail size={16} />}
-                    {count > 0 && (
+                    {count > 0 ? (
                       <span className="rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">
                         {count} connected
                       </span>
-                    )}
+                    ) : pendingOnly ? (
+                      <span className="rounded-full bg-ink/10 px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
+                        Sign-in pending
+                      </span>
+                    ) : null}
                     <button
                       type="button"
                       disabled={!oauthReady || connecting !== null}
@@ -812,7 +830,7 @@ export function OrinLicenseDiagnosticsPage() {
             </summary>
             <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-1 font-mono text-[11px] text-ink-tertiary">
               <span>Process PID: {health?.pid ?? "running"}</span>
-              <span>Local port: {window.location.port || "9899"}</span>
+              <span>Local port: {window.location.port || "local"}</span>
             </div>
           </details>
         </SettingsRows>
@@ -839,6 +857,9 @@ export function OrinAppearancePage() {
         <SettingsRows>
           <DisplayNameSetting />
           <div className="px-4 py-3">
+            <p className="mb-2 text-[12px] text-ink-secondary">
+              ORIN automatically includes this context in every conversation so agents understand who you are, what you sell, and how to write in your voice.
+            </p>
             <AboutMeSettings />
           </div>
         </SettingsRows>

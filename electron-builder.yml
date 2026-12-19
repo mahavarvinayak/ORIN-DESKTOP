@@ -63,5 +63,6 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   deleteAppDataOnUninstall: false
+  include: build/installer.nsh
   shortcutName: ORIN
   artifactName: ORIN-${version}-setup.${ext}

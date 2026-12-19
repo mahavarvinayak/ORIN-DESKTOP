@@ -158,9 +158,22 @@ export function LayersSection() {
   const confirmingLayer = layers?.find((layer) => layer.id === confirming);
   const confirmBusy = confirmingLayer !== undefined && busy[confirmingLayer.id] === "uninstall";
 
-  const row = (layer: LayerRow): ReactNode => {
+const sanitizeLayerError = (message: string): string =>
+  message
+    .replace(/\btheHarvester\b/gi, "Domain Lookup Engine")
+    .replace(/\bagent-browser\b/gi, "Web Browser Helper")
+    .replace(/\bobscura\b/gi, "Web Page Reader")
+    .replace(/\bcheck-if-email-exists\b/gi, "Email Verification Engine")
+    .replace(/\bcheckdmarc\b/gi, "Email Domain Checker")
+    .replace(/\bgoogle-maps-scraper\b/gi, "Google Maps Finder")
+    .replace(/\bmcp-server-linkedin\b/gi, "LinkedIn Connector")
+    .replace(/\buv\b/gi, "Python Runtime")
+    .replace(/\bGo build\b/gi, "Runtime build");
+
+const row = (layer: LayerRow): ReactNode => {
     const state = busy[layer.id];
-    const error = errors[layer.id] ?? layer.error ?? null;
+    const rawError = errors[layer.id] ?? layer.error ?? null;
+    const error = rawError ? sanitizeLayerError(rawError) : null;
     const installing = state === "provision" || layer.installing === true;
     const provisioned = provisioning[layer.id] === true || installing;
     const isInstalled = layer.installed === true || layer.health === "ready";

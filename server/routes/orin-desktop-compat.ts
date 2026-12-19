@@ -1,11 +1,11 @@
 // Lightweight desktop-edition compatibility routes for bot-defaults and optional upstream
 // Cloud/Team endpoints that the renderer shell polls on boot or view changes, preventing
 // noisy 404 retry loops and raw "no route:" banners.
-import type { AppConfig } from "../config.ts";
+import { loadConfig, saveConfig, type AppConfig } from "../config.ts";
 import type { ModelSelection } from "../contracts.ts";
 import { serverVersion } from "../environment.ts";
 import { newBotDefaultsSchema } from "../new-bot-defaults.ts";
-import { parseSkillMd } from "../skills.ts";
+import { parseSkillMd, scanSkillText } from "../skills.ts";
 import type { Store } from "../store.ts";
 import { PASS, type RouteHandler } from "./pass.ts";
 
@@ -46,6 +46,26 @@ export function createOrinDesktopCompatRoutes(deps: OrinDesktopCompatDeps): Rout
       });
     }
 
+    if (path === "/api/me") {
+      if (method === "GET") {
+        const live = loadConfig();
+        const displayName = live.profile?.name?.trim() ?? "";
+        return json(res, 200, { displayName, shownAs: displayName || "You" });
+      }
+      if (method === "PUT") {
+        const raw = await readBody(req).catch(() => null);
+        const name = raw && typeof raw === "object" && !Array.isArray(raw) && typeof (raw as { displayName?: unknown }).displayName === "string"
+          ? (raw as { displayName: string }).displayName.trim().slice(0, 60)
+          : "";
+        const live = loadConfig();
+        const nextProfile = { ...(live.profile ?? {}), name };
+        cfg.profile = nextProfile;
+        saveConfig({ profile: nextProfile });
+        return json(res, 200, { displayName: name, shownAs: name || "You" });
+      }
+      return json(res, 405, { error: "method not allowed" });
+    }
+
     if (method === "POST" && path === "/api/bot-defaults/skills/preview") {
       const raw = await readBody(req).catch(() => null);
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -60,15 +80,16 @@ export function createOrinDesktopCompatRoutes(deps: OrinDesktopCompatDeps): Rout
       if ("error" in parsed) {
         return json(res, 400, { error: parsed.error });
       }
+      const warnings = scanSkillText(text);
       const source = typeof body.source === "string" && body.source.trim() ? body.source.trim() : "manual";
       return json(res, 200, {
         skills: [{
           name: parsed.name,
           description: parsed.description ?? "",
-          warnings: [],
+          warnings,
           source,
           text,
-          enabled: true,
+          enabled: warnings.length === 0,
         }],
       });
     }

@@ -84,7 +84,7 @@ export function knownReasoningChoices(model: string): ModelVariantOption[] | und
   if (/^(?:gemini-(?:2\.5|[3-9])|qwen4(?:\.|$|-))/.test(name)) {
     return toChoices(["low", "medium", "high"]);
   }
-  if (/^(?:gemini-2\.0-flash-thinking|deepseek-(?:r1|reasoner)|qwq|qwen3(?:\.|$|-)|kimi-k2[.-](?:thinking|5)|glm-(?:4\.[5-9]|[5-9])|nemotron-3|minimax-m[12])/.test(name)) {
+  if (/^(?:gemini-2\.0-flash-thinking|deepseek-(?:r1|reasoner)|qwq|qwen3(?:\.|$|-)|kimi-k(?:2[.-](?:thinking|5)|3(?:\.|$|-))|glm-(?:4\.[5-9]|[5-9])|nemotron-3|minimax-m[12])/.test(name)) {
     return BINARY_INFERRED_CHOICES;
   }
   if (/(?:^|[-_.])thinking(?:$|[-_.])|:thinking$/.test(bare)) {

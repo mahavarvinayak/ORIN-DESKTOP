@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 
 import { isHiddenDisabledDriver } from "../shared/ai-provider-presets.ts";
 import { APPROVAL_MODES, approvalModeFor, modelSwitchNeedsAsk } from "../shared/approval-mode.ts";
-import type { WireBot, WireGroup, WireTask } from "../shared/wire.ts";
+import { isEffortLevel, type WireBot, type WireGroup, type WireTask } from "../shared/wire.ts";
 import { ATTACHMENTS_DIR } from "./attachments.ts";
 import { ADDED_ENDPOINT_PREFIX } from "./openai-compat-endpoints.ts";
 import { VisibleSet } from "./bot-visibility.ts";
@@ -25,7 +25,7 @@ import {
   saveConfig,
   type AppConfig,
 } from "./config.ts";
-import type { ModelSelection } from "./contracts.ts";
+import { isModelVariant, type ModelSelection } from "./contracts.ts";
 import { startInboundSyncLoop, stopInboundSyncLoop } from "./crm/inbound-loop.ts";
 import { getCrmService } from "./crm/service.ts";
 import { acquireDataDirLeaseForProcess, releaseOnceAtExit } from "./data-dir-lease.ts";
@@ -365,16 +365,25 @@ function checkedModelSelection(raw: unknown): { ok: true; selection: ModelSelect
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, status: 400, error: "modelSelection must be an object" };
   }
-  const obj = raw as { instanceId?: unknown; model?: unknown; effort?: unknown };
+  const obj = raw as { instanceId?: unknown; model?: unknown; effort?: unknown; variant?: unknown };
   if (typeof obj.instanceId !== "string" || !obj.instanceId) {
     return { ok: false, status: 400, error: "instanceId is required" };
+  }
+  const effort = typeof obj.effort === "string" && obj.effort.trim() ? obj.effort.trim() : undefined;
+  if (effort !== undefined && !isEffortLevel(effort)) {
+    return { ok: false, status: 400, error: "effort must be a supported effort level" };
+  }
+  const variant = typeof obj.variant === "string" && obj.variant.trim() ? obj.variant.trim() : undefined;
+  if (variant !== undefined && !isModelVariant(variant)) {
+    return { ok: false, status: 400, error: "variant is invalid" };
   }
   return {
     ok: true,
     selection: {
       instanceId: obj.instanceId,
       model: typeof obj.model === "string" ? obj.model : "",
-      ...(typeof obj.effort === "string" ? { effort: obj.effort as ModelSelection["effort"] } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+      ...(variant !== undefined ? { variant } : {}),
     },
   };
 }
@@ -933,7 +942,9 @@ const ROUTES: RouteHandler[] = [
     checkedTaskModelSwitch: () => ({ ok: true }),
     threadTitleGate: (bot: BotRecord) => {
       const inst = registry.get(bot.modelSelection.instanceId);
-      return inst ? { ok: true, instance: inst } : { ok: false, refusal: "no engine" };
+      if (!inst) return { ok: false, refusal: "no engine" };
+      if (typeof inst.generateText !== "function") return { ok: false, refusal: "This model doesn't support automatic title generation." };
+      return { ok: true, instance: inst };
     },
     generateThreadTitle,
     settleDirectFollowup: () => {},

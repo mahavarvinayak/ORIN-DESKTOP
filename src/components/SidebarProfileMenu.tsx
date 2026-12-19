@@ -497,6 +497,10 @@ export function SidebarProfileMenu({ iconOnly = false, rail = false, circle = fa
   const accounts = useAccounts();
 
   const visibleUpdate = update && update.phase !== "unconfigured" ? update : null;
+  const initials = profileInitials(profile);
+  const namelessIcon = initials === "?" ? <UserRound size={16} aria-hidden /> : undefined;
+  const headerNamelessIcon = initials === "?" ? <UserRound size={15} aria-hidden /> : undefined;
+  const smallNamelessIcon = initials === "?" ? <UserRound size={14} aria-hidden /> : undefined;
   const items = profileMenuItems({
     update: visibleUpdate?.item ?? null,
     updateTop: simpleUpdateTop(visibleUpdate),
@@ -508,7 +512,7 @@ export function SidebarProfileMenu({ iconOnly = false, rail = false, circle = fa
     } : {
       name,
       line: profile?.email?.trim() || place.name,
-      avatar: <InitialsAvatar initials={profileInitials(profile)} avatarUrl={profile?.avatarUrl} size={32} fontSize={13} className="bg-ink/[0.08]" />,
+      avatar: <InitialsAvatar initials={initials} avatarUrl={profile?.avatarUrl} size={32} fallback={headerNamelessIcon} fontSize={13} className="bg-ink/[0.08]" />,
       onOpen: () => openSettings("account"),
     },
     invite: null,
@@ -530,8 +534,7 @@ export function SidebarProfileMenu({ iconOnly = false, rail = false, circle = fa
   });
   const noteworthy = update && updateNoteworthy(update.phase, update.pending) && !updateHasButton(update.phase);
   const needsYou = false;
-  const initials = profileInitials(profile);
-  const nameless = simple && initials === "?" ? <UserRound size={16} aria-hidden /> : undefined;
+  const nameless = simple ? namelessIcon : undefined;
   const label = accountLabel(name, { automationsNeedYou: needsYou, update: simple && noteworthy && update ? update.label : null });
   const dot = accountDot({ automationsNeedYou: needsYou, update: noteworthy ? (update.phase === "error" ? "failed" : "news") : null });
 
@@ -565,7 +568,7 @@ export function SidebarProfileMenu({ iconOnly = false, rail = false, circle = fa
               open ? "bg-raised" : "hover:bg-raised/50",
             )}
           >
-            <InitialsAvatar initials={initials} avatarUrl={profile?.avatarUrl} size={rail ? 30 : circle ? 26 : 28} />
+            <InitialsAvatar initials={initials} avatarUrl={profile?.avatarUrl} fallback={smallNamelessIcon} size={rail ? 30 : circle ? 26 : 28} />
             {dot && <span aria-hidden data-account-dot={dot} className={cn("absolute end-1 top-1 size-2.5 rounded-full ring-2 ring-app", DOT_COLOR[dot])} />}
           </span>
         ) : (
@@ -577,7 +580,7 @@ export function SidebarProfileMenu({ iconOnly = false, rail = false, circle = fa
             )}
           >
             <span className="relative flex shrink-0">
-              <InitialsAvatar initials={profileInitials(profile)} avatarUrl={profile?.avatarUrl} size={28} />
+              <InitialsAvatar initials={initials} avatarUrl={profile?.avatarUrl} fallback={smallNamelessIcon} size={28} />
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-[14px] font-medium leading-5 text-ink">{name}</span>

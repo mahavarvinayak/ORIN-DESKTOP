@@ -72,7 +72,7 @@ import { openGuard, sendMessage as sendMail } from "../email/client.ts";
 import { EmailStore } from "../email/store.ts";
 import { normalizeLeadSource } from "../../shared/engine-labels.ts";
 import { readIcpProfile } from "../icp-context.ts";
-import { LINKEDIN_MCP_LAYER_ID, venvScriptPath } from "../layers/install-mcp.ts";
+import { venvScriptPath } from "../layers/install-mcp.ts";
 import { LINKEDIN_MCP } from "../layers/pins.ts";
 import { createLayerStateStore } from "../layers/store.ts";
 import { listMcpServers } from "../mcp-registry.ts";
@@ -397,7 +397,7 @@ function liveConnectionProbes(): ConnectionProbes {
         return true;
       }
       const layerStore = createLayerStateStore({ dataDir: DATA_DIR });
-      if (!layerStore.isEnabled("linkedin-mcp-server") || !layerStore.isEnabled(LINKEDIN_MCP_LAYER_ID)) {
+      if (!layerStore.isEnabled("linkedin-mcp-server")) {
         return false;
       }
       const bin = venvScriptPath(join(DATA_DIR, "venvs", LINKEDIN_MCP.venv), LINKEDIN_MCP.command.script);
@@ -436,7 +436,7 @@ function liveMailOAuthDeps(): MailOAuthDeps {
         connected: service?.connected === true,
         pending: service?.pending === true,
         status: service?.status ?? "not_connected",
-        account: active?.alias ?? service?.accounts?.[0]?.alias ?? "",
+        account: active?.alias ?? "",
       };
     },
   };
@@ -561,7 +561,8 @@ function crmScheduler(_hosts: CrmRouteHosts = {}): CrmScheduler {
         const args = params?.arguments !== null && typeof params?.arguments === "object" && !Array.isArray(params?.arguments)
           ? (params.arguments as Record<string, unknown>)
           : {};
-        const account = crm.repositories.connections.get("mail")?.account?.trim() || undefined;
+        const rawAccount = crm.repositories.connections.get("mail")?.account?.trim() || "";
+        const account = rawAccount && !/^(?:gmail|outlook) account$/iu.test(rawAccount) ? rawAccount : undefined;
         const res = await executeEmailToolViaCloudBroker(toolSlug, args, account ? { account } : undefined);
         return cloudBrokerEmailRelayReply(obj?.id ?? null, res);
       }

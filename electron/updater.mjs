@@ -164,15 +164,29 @@ export function createDesktopUpdater({
       emit({ status: "checking" });
     });
     autoUpdater.on("update-available", (info) => {
+      const version = typeof info?.version === "string" ? info.version : undefined;
+      const releaseNotes = normalizeReleaseNotes(info?.releaseNotes);
       if (!autoUpdater.autoDownload && !silentCheck && typeof autoUpdater.downloadUpdate === "function") {
-        void autoUpdater.downloadUpdate().catch(() => {});
+        void autoUpdater.downloadUpdate().catch((err) => {
+          const classified = classifyUpdateError(err);
+          log(`updater download failed: ${classified.message}`);
+          emit({
+            status: "error",
+            version,
+            ...(classified.messageCode ? { messageCode: classified.messageCode } : {}),
+            message: classified.message,
+            retryable: true,
+          });
+        });
+        emit({ status: "downloading", version, releaseNotes, percent: 0 });
+        return;
       }
-      emit({
-        status: "downloading",
-        version: typeof info?.version === "string" ? info.version : undefined,
-        releaseNotes: normalizeReleaseNotes(info?.releaseNotes),
-        percent: 0,
-      });
+      if (autoUpdater.autoDownload) {
+        emit({ status: "downloading", version, releaseNotes, percent: 0 });
+        return;
+      }
+      // Silent check with autoDownload disabled: do not claim downloading when nothing started.
+      emit({ status: "idle", version, releaseNotes });
     });
     autoUpdater.on("download-progress", (progress) => {
       emit({
@@ -251,7 +265,8 @@ export function createDesktopUpdater({
     emit({ status: "installing", version: state.version, releaseNotes: state.releaseNotes });
     try {
       onQuitting?.();
-      stopServer?.();
+      await Promise.resolve(stopServer?.());
+      await new Promise((r) => setTimeout(r, 300));
       autoUpdater.quitAndInstall(false, true);
     } catch (err) {
       try {

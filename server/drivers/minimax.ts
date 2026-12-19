@@ -114,7 +114,7 @@ export function decodeMinimaxConfig(raw: unknown): MinimaxConfig {
 
 export const MinimaxDriver: ProviderDriver<MinimaxConfig> = {
   driverKind: DRIVER_KIND,
-  metadata: { displayName: "MiniMax (API)", supportsMultipleInstances: true, access: "custom" },
+  metadata: { displayName: "MiniMax (API)", supportsMultipleInstances: true, access: "api" },
   models: MODELS,
   install: {
     docsUrl: "https://platform.minimax.io/api-key",

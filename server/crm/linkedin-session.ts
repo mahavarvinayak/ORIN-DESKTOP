@@ -1,15 +1,16 @@
 // Managed local LinkedIn Connector session helper.
 //
-// Keeps ORIN's LinkedIn browser profile isolated under DATA_DIR/data/engines/linkedin-mcp-server
+// Keeps ORIN's LinkedIn browser profile isolated under DATA_DIR/linkedin-profile/profile
+// (dedicated auth root so profile_claim.py never collides with DATA_DIR/data/engines)
 // so it never collides with a user's personal profile, passes required OS/browser env vars when
 // spawning the managed connector binary, verifies sessions via `--status`, and launches
 // interactive `--login` in the background without ever pretending a session is connected early.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { DATA_DIR } from "../config.ts";
-import { LINKEDIN_MCP_LAYER_ID, venvScriptPath } from "../layers/install-mcp.ts";
+import { venvScriptPath } from "../layers/install-mcp.ts";
 import { LINKEDIN_MCP } from "../layers/pins.ts";
 import { createLayerStateStore } from "../layers/store.ts";
 import { killCliTree } from "../procs.ts";
@@ -116,9 +117,9 @@ export function linkedinBinaryPath(dataDir: string = DATA_DIR): string {
   return venvScriptPath(join(dataDir, "venvs", LINKEDIN_MCP.venv), LINKEDIN_MCP.command.script);
 }
 
-/** Isolated browser profile directory for ORIN's managed LinkedIn Connector. */
+/** Isolated browser profile directory for ORIN's managed LinkedIn Connector (dedicated parent auth root). */
 export function linkedinProfileDir(dataDir: string = DATA_DIR): string {
-  return join(dataDir, "data", "engines", "linkedin-mcp-server");
+  return join(dataDir, "linkedin-profile", "profile");
 }
 
 /** CLI arguments for launching the managed LinkedIn Connector stdio server. */
@@ -142,10 +143,10 @@ export function linkedinSpawnEnv(baseEnv: NodeJS.ProcessEnv = process.env): Reco
   return env;
 }
 
-/** True when both managed layer flags are enabled and the connector binary exists on disk. */
+/** True when the managed LinkedIn Connector layer is enabled and the connector binary exists on disk. */
 export function isManagedLinkedInInstalled(dataDir: string = DATA_DIR): boolean {
   const layerStore = createLayerStateStore({ dataDir });
-  if (!layerStore.isEnabled("linkedin-mcp-server") || !layerStore.isEnabled(LINKEDIN_MCP_LAYER_ID)) {
+  if (!layerStore.isEnabled("linkedin-mcp-server")) {
     return false;
   }
   return existsSync(linkedinBinaryPath(dataDir));
@@ -191,8 +192,18 @@ function summarizeOutput(stdout: string, stderr: string, fallback: string): stri
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !/^traceback|^file "|^\s*at /iu.test(line));
-  const picked = lines[lines.length - 1] ?? fallback;
-  return picked.replaceAll("mcp-server-linkedin", "LinkedIn Connector").slice(0, 220);
+  const raw = lines[lines.length - 1] ?? fallback;
+  let picked = raw;
+  if (raw.startsWith("{") && raw.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(raw) as { message?: unknown; error?: unknown };
+      if (typeof parsed.message === "string" && parsed.message.trim()) picked = parsed.message.trim();
+      else if (typeof parsed.error === "string" && parsed.error.trim()) picked = parsed.error.trim();
+    } catch {
+      // Keep raw line if not valid JSON.
+    }
+  }
+  return picked.replaceAll("mcp-server-linkedin", "LinkedIn Connector").slice(0, 360);
 }
 
 /** Runs `mcp-server-linkedin --user-data-dir <dir> --status` to check whether a real session is valid. */
@@ -208,11 +219,7 @@ export function verifyLinkedInSession(
     });
   }
   const profileDir = linkedinProfileDir(dataDir);
-  try {
-    mkdirSync(profileDir, { recursive: true });
-  } catch {
-    // Let the connector surface any path permission issue.
-  }
+  // Do not pre-create profileDir: mcp-server-linkedin claims an absent/empty dedicated auth root itself.
   return new Promise((resolve) => {
     execFile(
       bin,
@@ -349,11 +356,7 @@ export function createLiveLinkedInSessionDeps(dataDir: string = DATA_DIR): Linke
 
       const bin = linkedinBinaryPath(dataDir);
       const profileDir = linkedinProfileDir(dataDir);
-      try {
-        mkdirSync(profileDir, { recursive: true });
-      } catch {
-        // Proceed so spawn surfaces any error cleanly.
-      }
+      // Do not pre-create profileDir: mcp-server-linkedin claims an absent/empty dedicated auth root itself.
 
       let earlyError = "";
       let earlyExited = false;
