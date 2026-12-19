@@ -345,11 +345,25 @@ function createHostLifecycle(
     }
   };
 
+  // Isolate uv's wheel cache inside ORIN's data dir and serialize all uv operations so
+  // concurrent installs (or a stray zombie uv process from another app) can never deadlock.
+  const uvRunnerEnv = (): NodeJS.ProcessEnv => ({
+    ...process.env,
+    UV_CACHE_DIR: join(dataDir, "uv-cache"),
+    UV_LOCK_TIMEOUT: "60",
+  });
+  let uvTail: Promise<void> = Promise.resolve();
+  const withUvLock = <T,>(fn: () => Promise<T>): Promise<T> => {
+    const next = uvTail.then(fn, fn);
+    uvTail = next.then(() => undefined, () => undefined);
+    return next;
+  };
+
   const provisionOne = async (layer: LoadedLayer): Promise<void> => {
     if (stopped) return;
     const id = layer.manifest.id;
     const downloader = createFetchDownloader((url, init) => fetch(url, init));
-    const runner = spawnRunner();
+    const runner = spawnRunner({ env: uvRunnerEnv() });
 
     if (layer.manifest.kind === "skill-pack") {
       await runSkillPackInstall(layer);
@@ -368,7 +382,7 @@ function createHostLifecycle(
     if ((CORE_IDS as readonly string[]).includes(id)) {
       markStart(CORE_IDS);
       try {
-        const res = await installCoreLayer({ runner, store, downloader, dataDir });
+        const res = await withUvLock(() => installCoreLayer({ runner, store, downloader, dataDir }));
         markEnd(CORE_IDS, res.ok ? null : res.detail);
       } catch (err) {
         markEnd(CORE_IDS, err instanceof Error ? err.message : String(err));
@@ -378,7 +392,7 @@ function createHostLifecycle(
     if (id === "linkedin-mcp-server" || id === "linkedin-mcp") {
       markStart(["linkedin-mcp-server"]);
       try {
-        const res = await installMcpLayer({ runner, store, downloader, dataDir });
+        const res = await withUvLock(() => installMcpLayer({ runner, store, downloader, dataDir }));
         markEnd(["linkedin-mcp-server"], res.ok ? null : res.detail);
       } catch (err) {
         markEnd(["linkedin-mcp-server"], err instanceof Error ? err.message : String(err));
@@ -428,7 +442,7 @@ function createHostLifecycle(
     if (id === "theharvester") {
       markStart(["theharvester"]);
       try {
-        const res = await installHarvesterLayer({ runner, store, downloader, dataDir });
+        const res = await withUvLock(() => installHarvesterLayer({ runner, store, downloader, dataDir }));
         markEnd(["theharvester"], res.ok ? null : (res.detail ?? "theHarvester install failed"));
       } catch (err) {
         markEnd(["theharvester"], err instanceof Error ? err.message : String(err));
@@ -446,7 +460,7 @@ function createHostLifecycle(
 
   const provisionPinnedStack = async (enabledLayers: readonly LoadedLayer[]): Promise<void> => {
     const downloader = createFetchDownloader((url, init) => fetch(url, init));
-    const runner = spawnRunner();
+    const runner = spawnRunner({ env: uvRunnerEnv() });
     const enabledIds = new Set(enabledLayers.map((l) => l.manifest.id));
     const hasPrebuiltMaps = resolveMapsScraperPin() !== null;
 
@@ -454,80 +468,76 @@ function createHostLifecycle(
     const needsLinkedinMcp = enabledIds.has("linkedin-mcp-server") || enabledIds.has("linkedin-mcp");
     const needsUv = enabledIds.has("uv") || needsCore || needsLinkedinMcp || enabledIds.has("theharvester");
 
-    // Kick off uv and Go immediately without blocking independent binary engines or skill packs.
-    const uvReady = (async (): Promise<boolean> => {
-      if (stopped || !needsUv) return false;
+    // Stage 1: Copy local skill packs immediately (<1s, zero network).
+    await Promise.all(
+      enabledLayers
+        .filter((layer) => layer.manifest.kind === "skill-pack")
+        .map((layer) => runSkillPackInstall(layer)),
+    );
+
+    // Stage 2: Download standalone binaries sequentially so downloads never starve
+    // each other's bandwidth or trigger false stall timeouts on slower connections.
+    let uvOk = false;
+    if (!stopped && needsUv) {
       markStart(["uv"]);
       try {
         const res = await installUvLayer({ downloader, store, dataDir });
         if (!res.ok) console.warn("layers: uv install failed:", res.detail);
         markEnd(["uv"], res.ok ? null : res.detail);
-        return res.ok;
+        uvOk = res.ok;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         console.warn("layers: uv install threw:", msg);
         markEnd(["uv"], msg);
-        return false;
       }
-    })();
+    }
 
-    const goReady = (async (): Promise<boolean> => {
-      if (stopped || (!enabledIds.has("go") && (!enabledIds.has("google-maps-scraper") || hasPrebuiltMaps))) return false;
+    if (!stopped && enabledIds.has("check-if-email-exists")) {
+      markStart(["check-if-email-exists"]);
+      try {
+        const res = await installReacherLayer({ downloader, store, dataDir });
+        if (!res.ok) console.warn("layers: check-if-email-exists failed:", res.detail);
+        markEnd(["check-if-email-exists"], res.ok ? null : (res.detail ?? "install failed"));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn("layers: check-if-email-exists threw:", msg);
+        markEnd(["check-if-email-exists"], msg);
+      }
+    }
+
+    for (const engineId of ["agent-browser", "obscura"] as const) {
+      if (stopped || !enabledIds.has(engineId)) continue;
+      markStart([engineId]);
+      try {
+        const r = await installBrowserEngine(engineId, { downloader, store, dataDir });
+        if (!r.ok) console.warn(`layers: browser ${engineId} failed:`, r.detail);
+        markEnd([engineId], r.ok ? null : r.detail);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`layers: browser ${engineId} threw:`, msg);
+        markEnd([engineId], msg);
+      }
+    }
+
+    let goOk = false;
+    if (!stopped && (enabledIds.has("go") || (enabledIds.has("google-maps-scraper") && !hasPrebuiltMaps))) {
       markStart(["go"]);
       try {
         const goRes = await installGoLayer({ downloader, store, dataDir });
         if (!goRes.ok) console.warn("layers: go install failed:", goRes.detail);
         markEnd(["go"], goRes.ok ? null : (goRes.detail ?? "Go install failed"));
-        return goRes.ok;
+        goOk = goRes.ok;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         console.warn("layers: go install threw:", msg);
         markEnd(["go"], msg);
-        return false;
       }
-    })();
+    }
 
-    await Promise.all([
-      uvReady,
-      goReady,
-      ...enabledLayers
-        .filter((layer) => layer.manifest.kind === "skill-pack")
-        .map((layer) => runSkillPackInstall(layer)),
-      ...(["obscura", "agent-browser"] as const).map(async (engineId) => {
-        if (stopped || !enabledIds.has(engineId)) return;
-        markStart([engineId]);
-        try {
-          const r = await installBrowserEngine(engineId, { downloader, store, dataDir });
-          if (!r.ok) console.warn(`layers: browser ${engineId} failed:`, r.detail);
-          markEnd([engineId], r.ok ? null : r.detail);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.warn(`layers: browser ${engineId} threw:`, msg);
-          markEnd([engineId], msg);
-        }
-      }),
-      (async () => {
-        if (stopped || !enabledIds.has("check-if-email-exists")) return;
-        markStart(["check-if-email-exists"]);
-        try {
-          const res = await installReacherLayer({ downloader, store, dataDir });
-          if (!res.ok) console.warn("layers: check-if-email-exists failed:", res.detail);
-          markEnd(["check-if-email-exists"], res.ok ? null : (res.detail ?? "install failed"));
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.warn("layers: check-if-email-exists threw:", msg);
-          markEnd(["check-if-email-exists"], msg);
-        }
-      })(),
-      (async () => {
-        if (stopped || !enabledIds.has("google-maps-scraper")) return;
-        if (!hasPrebuiltMaps) {
-          const ok = await goReady;
-          if (!ok) {
-            markEnd(["google-maps-scraper"], "Requires Helper Runtime (Go)");
-            return;
-          }
-        }
+    if (!stopped && enabledIds.has("google-maps-scraper")) {
+      if (!hasPrebuiltMaps && !goOk) {
+        markEnd(["google-maps-scraper"], "Requires Helper Runtime (Go)");
+      } else {
         markStart(["google-maps-scraper"]);
         try {
           const mapRes = await installMapsScraperLayer({ downloader, runner, store, dataDir });
@@ -538,17 +548,18 @@ function createHostLifecycle(
           console.warn("layers: google-maps-scraper threw:", msg);
           markEnd(["google-maps-scraper"], msg);
         }
-      })(),
-      (async () => {
-        if (stopped || !needsCore) return;
-        const ok = await uvReady;
-        if (!ok) {
-          markEnd(CORE_IDS, "Requires Python Runtime");
-          return;
-        }
+      }
+    }
+
+    // Stage 3: Provision Python venvs strictly one-at-a-time via withUvLock so uv never
+    // collides on its wheel cache and later venvs reuse the warm Python + wheel cache.
+    if (!stopped && needsCore) {
+      if (!uvOk) {
+        markEnd(CORE_IDS, "Requires Python Runtime");
+      } else {
         markStart(CORE_IDS);
         try {
-          const res = await installCoreLayer({ runner, store, downloader, dataDir });
+          const res = await withUvLock(() => installCoreLayer({ runner, store, downloader, dataDir }));
           if (!res.ok) console.warn("layers: core python install failed:", res.detail);
           markEnd(CORE_IDS, res.ok ? null : res.detail);
         } catch (err) {
@@ -556,17 +567,16 @@ function createHostLifecycle(
           console.warn("layers: core python install threw:", msg);
           markEnd(CORE_IDS, msg);
         }
-      })(),
-      (async () => {
-        if (stopped || !needsLinkedinMcp) return;
-        const ok = await uvReady;
-        if (!ok) {
-          markEnd(["linkedin-mcp-server"], "Requires Python Runtime");
-          return;
-        }
+      }
+    }
+
+    if (!stopped && needsLinkedinMcp) {
+      if (!uvOk) {
+        markEnd(["linkedin-mcp-server"], "Requires Python Runtime");
+      } else {
         markStart(["linkedin-mcp-server"]);
         try {
-          const res = await installMcpLayer({ runner, store, downloader, dataDir });
+          const res = await withUvLock(() => installMcpLayer({ runner, store, downloader, dataDir }));
           if (!res.ok) console.warn("layers: linkedin-mcp install failed:", res.detail);
           markEnd(["linkedin-mcp-server"], res.ok ? null : res.detail);
         } catch (err) {
@@ -574,17 +584,16 @@ function createHostLifecycle(
           console.warn("layers: linkedin-mcp install threw:", msg);
           markEnd(["linkedin-mcp-server"], msg);
         }
-      })(),
-      (async () => {
-        if (stopped || !enabledIds.has("theharvester")) return;
-        const ok = await uvReady;
-        if (!ok) {
-          markEnd(["theharvester"], "Requires Python Runtime");
-          return;
-        }
+      }
+    }
+
+    if (!stopped && enabledIds.has("theharvester")) {
+      if (!uvOk) {
+        markEnd(["theharvester"], "Requires Python Runtime");
+      } else {
         markStart(["theharvester"]);
         try {
-          const res = await installHarvesterLayer({ runner, store, downloader, dataDir });
+          const res = await withUvLock(() => installHarvesterLayer({ runner, store, downloader, dataDir }));
           if (!res.ok) console.warn("layers: theharvester failed:", res.detail);
           markEnd(["theharvester"], res.ok ? null : (res.detail ?? "install failed"));
         } catch (err) {
@@ -592,8 +601,8 @@ function createHostLifecycle(
           console.warn("layers: theharvester threw:", msg);
           markEnd(["theharvester"], msg);
         }
-      })(),
-    ]);
+      }
+    }
   };
 
   const start = (): Promise<void> => {

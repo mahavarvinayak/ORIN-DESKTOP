@@ -96,21 +96,24 @@ export function superviseChild(child: ChildHandle, options: SuperviseOptions): P
 
 export interface SpawnRunnerOptions {
   timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
   killTree?: (child: ChildHandle) => void;
 }
 
 export function spawnRunner(options: SpawnRunnerOptions = {}): ProcessRunner {
   const defaultTimeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const defaultEnv = options.env;
   const killTree = options.killTree ?? killProcessTree;
   return {
     run: (command, args, runOptions = {}) => {
+      const mergedEnv = defaultEnv || runOptions.env ? { ...defaultEnv, ...runOptions.env } : undefined;
       const child = spawn(command, [...args], {
         shell: false,
         windowsHide: true,
         detached: process.platform !== "win32",
         stdio: ["ignore", "pipe", "pipe"],
         ...(runOptions.cwd === undefined ? {} : { cwd: runOptions.cwd }),
-        ...(runOptions.env === undefined ? {} : { env: runOptions.env }),
+        ...(mergedEnv === undefined ? {} : { env: mergedEnv }),
       });
       return superviseChild(handleFor(child), {
         timeoutMs: runOptions.timeoutMs ?? defaultTimeoutMs,
@@ -302,16 +305,19 @@ async function readResponseWithIdleTimeout(
 
 /** Wraps any fetch-shaped function with AbortController connect/idle/total timeouts and fast-fail on 4xx/502. */
 export function createFetchDownloader(fetchImpl: FetchLike, options: FetchDownloaderOptions = {}): Downloader {
-  const timeoutMs = options.timeoutMs ?? 180_000;
-  const connectTimeoutMs = Math.min(options.connectTimeoutMs ?? 15_000, timeoutMs);
-  const idleTimeoutMs = Math.min(options.idleTimeoutMs ?? 30_000, timeoutMs);
-  const attempts = Math.max(1, options.attempts ?? 2);
+  const timeoutMs = options.timeoutMs ?? 300_000;
+  const connectTimeoutMs = Math.min(options.connectTimeoutMs ?? 20_000, timeoutMs);
+  const idleTimeoutMs = Math.min(options.idleTimeoutMs ?? 60_000, timeoutMs);
+  const attempts = Math.max(1, options.attempts ?? 3);
   const probeMirrors = options.probeMirrors ?? true;
   const probeTimeoutMs = options.probeTimeoutMs ?? 3_000;
   const downloader: Downloader = {
     download: async (url) => {
       let lastError: unknown;
       for (let attempt = 1; attempt <= attempts; attempt++) {
+        if (attempt > 1) {
+          await new Promise((resolve) => setTimeout(resolve, 1_500 * (attempt - 1)));
+        }
         const controller = new AbortController();
         let connectTimer: NodeJS.Timeout | undefined;
         let totalTimer: NodeJS.Timeout | undefined;

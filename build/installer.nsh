@@ -9,6 +9,7 @@
   ${If} ${FileExists} "${TARGET}\*.*"
     RMDir /r "${TARGET}\engines"
     RMDir /r "${TARGET}\venvs"
+    RMDir /r "${TARGET}\uv-cache"
     RMDir /r "${TARGET}\layer-state"
     RMDir /r "${TARGET}\skills"
     RMDir /r "${TARGET}\logs"
@@ -34,8 +35,11 @@
   ${ifNot} ${isUpdated}
     DetailPrint "Cleaning up ORIN engines, sessions, and runtime caches..."
 
-    ; Stop any lingering ORIN process before removing runtime folders.
+    ; Stop any lingering ORIN or uv process before removing runtime folders.
     nsExec::ExecToStack 'taskkill /F /T /IM ORIN.exe'
+    Pop $0
+    Pop $1
+    nsExec::ExecToStack 'taskkill /F /T /IM uv.exe'
     Pop $0
     Pop $1
     Sleep 800
