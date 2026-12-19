@@ -14,6 +14,13 @@ export interface IcpWireProfile {
   triggers: string[];
   exclusions?: string[];
   notes?: string;
+  painPoints?: string[];
+  proofPoints?: string;
+  lookalikes?: string[];
+  techStack?: string[];
+  fundingStage?: string;
+  outreachTone?: string;
+  cta?: string;
 }
 
 export type IcpLoadResult =
@@ -36,12 +43,26 @@ export function toWireIcp(profile: IcpProfile): IcpWireProfile {
   };
   const exclusions = profile.exclusions.map((item) => item.trim()).filter(Boolean);
   const notes = profile.notes.trim();
+  const painPoints = profile.painPoints.map((item) => item.trim()).filter(Boolean);
+  const lookalikes = profile.lookalikes.map((item) => item.trim()).filter(Boolean);
+  const techStack = profile.techStack.map((item) => item.trim()).filter(Boolean);
+  const proofPoints = profile.proofPoints.trim();
+  const fundingStage = profile.fundingStage.trim();
+  const outreachTone = profile.outreachTone.trim();
+  const cta = profile.cta.trim();
   return {
     ...wire,
     offer: profile.offer.trim(),
     valueProp: profile.valueProp.trim(),
     ...(exclusions.length > 0 ? { exclusions } : {}),
     ...(notes ? { notes } : {}),
+    ...(painPoints.length > 0 ? { painPoints } : {}),
+    ...(proofPoints ? { proofPoints } : {}),
+    ...(lookalikes.length > 0 ? { lookalikes } : {}),
+    ...(techStack.length > 0 ? { techStack } : {}),
+    ...(fundingStage ? { fundingStage } : {}),
+    ...(outreachTone ? { outreachTone } : {}),
+    ...(cta ? { cta } : {}),
   };
 }
 

@@ -54,6 +54,21 @@ export const GEOGRAPHIES = [
   "Global",
 ] as const;
 
+export const ICP_FUNDING_STAGES = [
+  "Bootstrapped / SMB",
+  "Pre-Seed / Seed",
+  "Series A–B",
+  "Growth / Series C+",
+  "Enterprise",
+] as const;
+
+export const ICP_OUTREACH_TONES = [
+  "Direct & concise",
+  "Warm & conversational",
+  "Consultative & analytical",
+  "Casual founder-to-founder",
+] as const;
+
 export interface IcpProfile {
   roles: string[];
   industries: string[];
@@ -64,6 +79,13 @@ export interface IcpProfile {
   triggers: string[];
   exclusions: string[];
   notes: string;
+  painPoints: string[];
+  proofPoints: string;
+  lookalikes: string[];
+  techStack: string[];
+  fundingStage: string;
+  outreachTone: string;
+  cta: string;
 }
 
 export type IcpField = keyof IcpProfile;
@@ -71,6 +93,7 @@ export type IcpErrors = Partial<Record<IcpField, string>>;
 
 export const ICP_FIELDS: readonly IcpField[] = [
   "roles", "industries", "companySize", "geography", "offer", "valueProp", "triggers", "exclusions", "notes",
+  "painPoints", "proofPoints", "lookalikes", "techStack", "fundingStage", "outreachTone", "cta",
 ];
 
 export function createEmptyIcpProfile(): IcpProfile {
@@ -84,6 +107,13 @@ export function createEmptyIcpProfile(): IcpProfile {
     triggers: [],
     exclusions: [],
     notes: "",
+    painPoints: [],
+    proofPoints: "",
+    lookalikes: [],
+    techStack: [],
+    fundingStage: "",
+    outreachTone: "",
+    cta: "",
   };
 }
 
@@ -163,5 +193,12 @@ export function parseIcpProfile(value: unknown): IcpProfile | null {
     triggers: stringList(record.triggers),
     exclusions: stringList(record.exclusions),
     notes: text(record.notes),
+    painPoints: stringList(record.painPoints),
+    proofPoints: text(record.proofPoints),
+    lookalikes: stringList(record.lookalikes),
+    techStack: stringList(record.techStack),
+    fundingStage: text(record.fundingStage),
+    outreachTone: text(record.outreachTone),
+    cta: text(record.cta),
   };
 }

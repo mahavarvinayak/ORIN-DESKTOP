@@ -11,6 +11,13 @@ export interface IcpProfile {
   triggers: string[];
   exclusions?: string[];
   notes?: string;
+  painPoints?: string[];
+  proofPoints?: string;
+  lookalikes?: string[];
+  techStack?: string[];
+  fundingStage?: string;
+  outreachTone?: string;
+  cta?: string;
   updatedAt: string;
 }
 
@@ -107,10 +114,57 @@ function validateContent(input: unknown): { ok: true; value: IcpContent } | { ok
     }
   }
 
+  const optionalList = (field: string, max: number): string[] | undefined => {
+    const raw = source[field];
+    if (raw === undefined) return undefined;
+    const parsed = stringList(raw, field, 0, max, errors);
+    return parsed.length > 0 ? parsed : undefined;
+  };
+  const optionalText = (field: string, max: number): string | undefined => {
+    const raw = source[field];
+    if (raw === undefined) return undefined;
+    if (typeof raw !== "string") {
+      errors[field] = "must be a string";
+      return undefined;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (trimmed.length > max) {
+      errors[field] = `must be at most ${max} characters`;
+      return undefined;
+    }
+    return trimmed;
+  };
+
+  const painPoints = optionalList("painPoints", 6);
+  const lookalikes = optionalList("lookalikes", 8);
+  const techStack = optionalList("techStack", 10);
+  const proofPoints = optionalText("proofPoints", 500);
+  const fundingStage = optionalText("fundingStage", 80);
+  const outreachTone = optionalText("outreachTone", 80);
+  const cta = optionalText("cta", 240);
+
   if (Object.keys(errors).length > 0) return { ok: false, errors };
   return {
     ok: true,
-    value: { roles, industries, companySize, geography: { countries }, offer, valueProp, triggers, ...(exclusions === undefined ? {} : { exclusions }), ...(notes === undefined ? {} : { notes }) },
+    value: {
+      roles,
+      industries,
+      companySize,
+      geography: { countries },
+      offer,
+      valueProp,
+      triggers,
+      ...(exclusions === undefined ? {} : { exclusions }),
+      ...(notes === undefined ? {} : { notes }),
+      ...(painPoints === undefined ? {} : { painPoints }),
+      ...(proofPoints === undefined ? {} : { proofPoints }),
+      ...(lookalikes === undefined ? {} : { lookalikes }),
+      ...(techStack === undefined ? {} : { techStack }),
+      ...(fundingStage === undefined ? {} : { fundingStage }),
+      ...(outreachTone === undefined ? {} : { outreachTone }),
+      ...(cta === undefined ? {} : { cta }),
+    },
   };
 }
 

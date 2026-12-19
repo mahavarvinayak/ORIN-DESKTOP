@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { Select } from "@/components/Select";
 import {
-  COMPANY_SIZES, GEOGRAPHIES, ICP_FIELDS, ICP_INDUSTRIES, ICP_MAX_EXCLUSIONS, ICP_ROLES, ICP_TRIGGERS,
+  COMPANY_SIZES, GEOGRAPHIES, ICP_FIELDS, ICP_FUNDING_STAGES, ICP_INDUSTRIES, ICP_MAX_EXCLUSIONS, ICP_OUTREACH_TONES, ICP_ROLES, ICP_TRIGGERS,
   isEmptyIcpProfile, isIcpValid, parseCompanySize, validateIcp, type IcpErrors, type IcpField, type IcpProfile,
 } from "../icp-types";
 import { fetchIcp, saveIcp } from "../icp-api";
@@ -68,6 +68,67 @@ function ChipGroup({ label, options, selected, onToggle, error, errorId, classNa
         })}
       </div>
       {error ? <p id={errorId} role="alert" className="mt-1.5 text-[12px] leading-4 text-danger">{error}</p> : null}
+    </fieldset>
+  );
+}
+
+function TagListInput({ id, label, help, placeholder, items, max, onChange }: {
+  id: string;
+  label: string;
+  help: string;
+  placeholder: string;
+  items: string[];
+  max: number;
+  onChange: (next: string[]) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const add = () => {
+    const next = mergeUniqueTags(items, draft, max);
+    setDraft("");
+    if (next.length !== items.length) onChange(next);
+  };
+  return (
+    <fieldset className="mt-4">
+      <legend className="text-[13px] font-medium text-ink">{label}</legend>
+      <p className="mt-0.5 text-[12px] text-ink-secondary">{help}</p>
+      {items.length > 0 ? (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {items.map((item) => (
+            <button
+              key={item}
+              type="button"
+              onClick={() => onChange(items.filter((entry) => entry !== item))}
+              aria-label={`Remove ${item}`}
+              className={cn(CHIP_CLASS, CHIP_ON, "inline-flex items-center gap-1")}
+            >
+              <span>{item}</span>
+              <X size={12} aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <div className="mt-2 flex items-center gap-2">
+        <input
+          id={id}
+          type="text"
+          value={draft}
+          placeholder={placeholder}
+          aria-label={label}
+          disabled={items.length >= max}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              add();
+            }
+          }}
+          className="min-w-0 flex-1 rounded-lg border border-hairline bg-panel px-3 py-1.5 text-[13px] text-ink placeholder:text-ink-tertiary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus disabled:opacity-50"
+        />
+        <button type="button" onClick={add} disabled={!draft.trim() || items.length >= max} className="ui-button ui-button-sm shrink-0 disabled:opacity-50">
+          <Plus size={13} aria-hidden="true" />
+          Add
+        </button>
+      </div>
     </fieldset>
   );
 }
@@ -238,6 +299,93 @@ export function IcpFormFields({ profile, onChange, errors, touched, onTouch, idP
         </div>
         <FieldError id={`${idPrefix}-exclusions-error`} message={shown("exclusions")} />
       </fieldset>
+
+      <details className={cn(gap, "rounded-xl border border-hairline bg-card/40 px-3.5 py-3")}>
+        <summary className="cursor-pointer select-none text-[13px] font-medium text-ink">
+          Deeper targeting &amp; outreach context <span className="font-normal text-ink-secondary">(optional — improves lead quality)</span>
+        </summary>
+        <div className="pb-1 pt-1">
+          <TagListInput
+            id={`${idPrefix}-pain-points`}
+            label="Pain points you solve"
+            help="Problems your ideal buyers complain about (comma-separated, up to 6)."
+            placeholder="e.g. Manual lead research, low cold-email reply rates"
+            items={profile.painPoints}
+            max={6}
+            onChange={(painPoints) => patch({ painPoints })}
+          />
+          <TagListInput
+            id={`${idPrefix}-lookalikes`}
+            label="Example / lookalike companies"
+            help="Names or domains of dream customers so AI spots matching profiles (up to 8)."
+            placeholder="e.g. linear.app, stripe.com"
+            items={profile.lookalikes}
+            max={8}
+            onChange={(lookalikes) => patch({ lookalikes })}
+          />
+          <TagListInput
+            id={`${idPrefix}-tech-stack`}
+            label="Target tech stack / tools"
+            help="Tools your buyers already use (up to 10)."
+            placeholder="e.g. HubSpot, Shopify, AWS, Slack"
+            items={profile.techStack}
+            max={10}
+            onChange={(techStack) => patch({ techStack })}
+          />
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor={`${idPrefix}-funding-stage`} className="block text-[13px] font-medium text-ink">Company stage</label>
+              <div className="mt-1.5">
+                <Select
+                  id={`${idPrefix}-funding-stage`}
+                  value={profile.fundingStage}
+                  onChange={(event) => patch({ fundingStage: event.target.value })}
+                >
+                  <option value="">Any stage</option>
+                  {ICP_FUNDING_STAGES.map((stage) => <option key={stage} value={stage}>{stage}</option>)}
+                </Select>
+              </div>
+            </div>
+            <div>
+              <label htmlFor={`${idPrefix}-outreach-tone`} className="block text-[13px] font-medium text-ink">Outreach tone</label>
+              <div className="mt-1.5">
+                <Select
+                  id={`${idPrefix}-outreach-tone`}
+                  value={profile.outreachTone}
+                  onChange={(event) => patch({ outreachTone: event.target.value })}
+                >
+                  <option value="">Default (concise)</option>
+                  {ICP_OUTREACH_TONES.map((tone) => <option key={tone} value={tone}>{tone}</option>)}
+                </Select>
+              </div>
+            </div>
+          </div>
+          <div className="mt-4">
+            <label htmlFor={`${idPrefix}-proof-points`} className="block text-[13px] font-medium text-ink">Proof points / case studies</label>
+            <textarea
+              id={`${idPrefix}-proof-points`}
+              value={profile.proofPoints}
+              rows={2}
+              maxLength={500}
+              placeholder="e.g. Helped 12 B2B agencies add 25+ qualified demos/month without hiring SDRs"
+              onChange={(event) => patch({ proofPoints: event.target.value })}
+              className={FIELD_CLASS}
+            />
+          </div>
+          <div className="mt-4">
+            <label htmlFor={`${idPrefix}-cta`} className="block text-[13px] font-medium text-ink">Preferred CTA / booking link</label>
+            <input
+              id={`${idPrefix}-cta`}
+              type="text"
+              value={profile.cta}
+              maxLength={240}
+              placeholder="e.g. Worth a quick 10-min chat? or https://cal.com/you/intro"
+              onChange={(event) => patch({ cta: event.target.value })}
+              className="mt-1.5 w-full rounded-lg border border-hairline bg-panel px-3 py-1.5 text-[13px] text-ink placeholder:text-ink-tertiary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
+            />
+          </div>
+        </div>
+      </details>
 
       <div className={gap}>
         <label htmlFor={`${idPrefix}-notes`} className="block text-[13px] font-medium text-ink">Anything else</label>

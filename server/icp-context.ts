@@ -97,6 +97,13 @@ export function icpPromptBlock(icp: IcpProfile | null): string {
     `- Value proposition: ${icp.valueProp}`,
   ];
   if (icp.triggers.length > 0) lines.push(`- Buying triggers: ${icp.triggers.join(", ")}`);
+  if (icp.painPoints && icp.painPoints.length > 0) lines.push(`- Core pain points solved: ${icp.painPoints.join("; ")}`);
+  if (icp.lookalikes && icp.lookalikes.length > 0) lines.push(`- Lookalike example companies: ${icp.lookalikes.join(", ")}`);
+  if (icp.techStack && icp.techStack.length > 0) lines.push(`- Target tech stack / platforms: ${icp.techStack.join(", ")}`);
+  if (icp.fundingStage?.trim()) lines.push(`- Company stage: ${icp.fundingStage.trim()}`);
+  if (icp.proofPoints?.trim()) lines.push(`- Proof points / case studies: ${icp.proofPoints.trim()}`);
+  if (icp.outreachTone?.trim()) lines.push(`- Outreach tone: ${icp.outreachTone.trim()}`);
+  if (icp.cta?.trim()) lines.push(`- Preferred CTA / booking link: ${icp.cta.trim()}`);
   if (icp.exclusions && icp.exclusions.length > 0) lines.push(`- Exclusions (avoid): ${icp.exclusions.join(", ")}`);
   const notes = icp.notes?.trim();
   if (notes) lines.push(`- Notes: ${notes}`);
@@ -114,5 +121,8 @@ export function icpRankingText(icp: IcpProfile | null): string {
     icp.offer,
     icp.valueProp,
     ...icp.triggers,
-  ].join(" ");
+    ...(icp.painPoints ?? []),
+    ...(icp.techStack ?? []),
+    icp.fundingStage ?? "",
+  ].filter(Boolean).join(" ");
 }
