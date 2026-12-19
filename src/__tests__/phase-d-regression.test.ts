@@ -783,8 +783,11 @@ describe("Phase D: build scripts, gitignore, and untouched-file invariants", () 
     const builderYml = readFileSync(join(REPO_ROOT, "electron-builder.yml"), "utf8");
     expect(builderYml).toContain("include: build/installer.nsh");
     const nsh = readFileSync(join(REPO_ROOT, "build", "installer.nsh"), "utf8");
+    expect(nsh).toContain("${isUpdated}");
     expect(nsh).toContain("$APPDATA\\ORIN");
-    expect(nsh).toContain("$PROFILE\\.orin\\engines");
-    expect(nsh).not.toMatch(/Delete\s+"\$PROFILE\\\.orin\\(messages\.db|crm\.sqlite|workspaces)/i);
+    expect(nsh).toContain("$PROFILE\\.orin");
+    expect(nsh).toContain("ORIN-data");
+    expect(nsh).toContain("\\engines");
+    expect(nsh).not.toMatch(/Delete\s+"[^"]*(messages\.db|crm\.sqlite|workspaces)/i);
   });
 });

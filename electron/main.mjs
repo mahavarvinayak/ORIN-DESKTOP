@@ -47,9 +47,45 @@ let serverExitCount = 0;
 let lastServerExitCode = null;
 const startupLogs = [];
 
+let cachedOrinHome = null;
+
+function isDirWritable(dir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const probe = path.join(dir, `.orin-write-test-${process.pid}`);
+    fs.writeFileSync(probe, "");
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const orinHomeDir = () => {
+  if (cachedOrinHome) return cachedOrinHome;
   const override = process.env.ORIN_HOME?.trim();
-  return override || path.join(os.homedir(), ".orin");
+  if (override) {
+    cachedOrinHome = override;
+    return cachedOrinHome;
+  }
+  const defaultHome = path.join(os.homedir(), ".orin");
+  // When installed on a separate drive (e.g. D:\Programs\ORIN), keep ORIN data in a sibling
+  // ORIN-data folder on that same drive (never inside $INSTDIR, which NSIS wipes on update/uninstall).
+  if (app.isPackaged && process.platform === "win32") {
+    const installDir = path.dirname(process.execPath);
+    const installRoot = path.parse(installDir).root.toLowerCase();
+    const homeRoot = path.parse(os.homedir()).root.toLowerCase();
+    if (installRoot && homeRoot && installRoot !== homeRoot) {
+      const parent = path.dirname(installDir);
+      const candidate = path.join(parent, "ORIN-data");
+      if (isDirWritable(candidate)) {
+        cachedOrinHome = candidate;
+        return cachedOrinHome;
+      }
+    }
+  }
+  cachedOrinHome = defaultHome;
+  return cachedOrinHome;
 };
 
 const onboardingMarkerPath = () => path.join(orinHomeDir(), ".onboarding-complete");
